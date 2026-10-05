@@ -1,0 +1,38 @@
+# videos and logs - never commit these
+*.mp4
+*.avi
+*.mkv
+*.csv
+*.npy
+data/
+outputs/
+runs/
+runs_csv/
+
+# model weights (too big for git)
+*.pt
+*.onnx
+*.pth
+*.tflite
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# os / editor
+.DS_Store
+.vscode/
+.idea/
+Thumbs.db
+
+# SECRETS - AWS certs, keys, wifi passwords
+.env
+*.pem
+*.key
+*.crt
+certs/
+secrets.h
+credentials*
