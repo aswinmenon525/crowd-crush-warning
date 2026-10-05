@@ -36,3 +36,6 @@ Thumbs.db
 certs/
 secrets.h
 credentials*
+
+!data/.gitkeep
+!outputs/.gitkeep
