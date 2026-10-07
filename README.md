@@ -91,9 +91,11 @@ See `docs/ESP32_CAM_SETUP.md`.
 ```
 src/
   crowd_risk.py        detection + optical flow + per-zone pressure + MQTT
+  aws_iot.py           AWS IoT Core publisher (--aws-iot)
   make_test_video.py   synthetic crowd with known ground-truth events
 docs/
   ESP32_CAM_SETUP.md   camera node setup (hardware task)
+  AWS_IOT_SETUP.md     AWS IoT Core setup + first test (cloud task)
   PROGRESS_NOTE.md     what has been done, for the report
 data/                  input videos (gitignored)
 outputs/               annotated videos (gitignored)

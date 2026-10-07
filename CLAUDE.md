@@ -152,6 +152,9 @@ python src/crowd_risk.py --source http://<CAM-IP>:81/stream --detector yolo \
 
 # with MQTT
 ... --mqtt localhost
+
+# with AWS IoT Core (Thing crowd-edge-01, topic crowd/CAM01/data, certs in /home/pi/aws-iot/)
+... --aws-iot
 ```
 
 Every run writes `runs_csv/run_00N.csv` plus `run_00N_settings.txt` holding

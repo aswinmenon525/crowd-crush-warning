@@ -160,6 +160,9 @@ def zone_stats(grid, pts, flow, fps, mode="detections", min_samples=3):
 # main
 # ----------------------------------------------------------------------
 
+# least to most severe; same precedence as the per-zone state logic below
+RISK_ORDER = ["CALIB", "SAFE", "WARNING", "STALLED", "CRITICAL"]
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", required=True)
@@ -226,6 +229,21 @@ def main():
     ap.add_argument("--annotate", default=None)
     ap.add_argument("--mqtt", default=None, help="broker host")
     ap.add_argument("--topic", default="crowd/zone_risk")
+    # AWS IoT Core (mutual-TLS MQTT). Off unless --aws-iot is given.
+    ap.add_argument("--aws-iot", action="store_true",
+                    help="publish risk results to AWS IoT Core")
+    ap.add_argument("--aws-endpoint",
+                    default="a264uoglal81p-ats.iot.ap-south-1.amazonaws.com")
+    ap.add_argument("--aws-cert", default="/home/pi/aws-iot/device.pem.crt")
+    ap.add_argument("--aws-key", default="/home/pi/aws-iot/private.pem.key")
+    ap.add_argument("--aws-ca", default="/home/pi/aws-iot/AmazonRootCA1.pem")
+    ap.add_argument("--aws-thing", default="crowd-edge-01",
+                    help="Thing name, also used as the MQTT client ID")
+    ap.add_argument("--camera-id", default="CAM01")
+    ap.add_argument("--aws-topic", default=None,
+                    help="defaults to crowd/<camera-id>/data")
+    ap.add_argument("--aws-every", type=int, default=5,
+                    help="publish once every N processed frames")
     args = ap.parse_args()
 
     gx, gy = (int(v) for v in args.grid.lower().split("x"))
@@ -263,6 +281,14 @@ def main():
         client = mqtt.Client()
         client.connect(args.mqtt, 1883, 60)
         client.loop_start()
+
+    aws = None
+    if args.aws_iot:
+        from aws_iot import AwsIotPublisher
+        aws = AwsIotPublisher(
+            endpoint=args.aws_endpoint, cert=args.aws_cert, key=args.aws_key,
+            ca=args.aws_ca, client_id=args.aws_thing,
+            topic=args.aws_topic or f"crowd/{args.camera_id}/data")
 
     writer = None
     if args.annotate:
@@ -446,6 +472,31 @@ def main():
                 "state": states,
             }))
 
+        if aws and f % args.aws_every == 0:   # queued, sent off-thread
+            # the frame summary is the worst zone, not the average: an
+            # average over the view hides the one zone being compressed
+            worst = max(states, key=RISK_ORDER.index)
+            hot = int(np.argmax(rho))
+            aws.publish({
+                "device": args.aws_thing,
+                "camera": args.camera_id,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "frame": f,
+                "t_s": round(t_s, 2),
+                "people_count": int(counts.sum()),
+                "density": round(float(rho[hot]), 3),
+                "density_zone": hot,
+                "risk": worst,
+                "processing": "LOCAL",
+                "zones": {
+                    "count": [int(c) for c in counts],
+                    "rho": [round(float(x), 3) for x in rho],
+                    "var": [round(float(x), 2) for x in var],
+                    "P": [round(float(x), 3) for x in P],
+                    "state": states,
+                },
+            })
+
         if writer is not None:
             vis = frame.copy()
             for k in range(grid.n):
@@ -474,6 +525,8 @@ def main():
         writer.release()
     if client:
         client.loop_stop()
+    if aws:
+        aws.close()
 
     print(f"processed {f} frames in {time.time()-t0:.1f}s "
           f"({f/max(time.time()-t0,1e-6):.1f} fps)")
