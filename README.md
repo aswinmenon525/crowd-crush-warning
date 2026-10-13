@@ -48,22 +48,26 @@ python src/make_test_video.py --out data/test_crowd.mp4
 
 # 2. run the pipeline on it
 python src/crowd_risk.py --source data/test_crowd.mp4 --detector blob \
-    --grid 6x4 --calib-frames 250 --persist 10 --auto-scale 0.45 \
+    --grid 6x4 --calib-frames 250 --auto-scale 0.45 \
     --event-frame 300 --annotate outputs/annotated.mp4
 ```
 
-On that one video this prints WARNING at 24.1 s, STALLED at 23.8 s and
-CRITICAL at 30.7 s. **One video is not a result**: the same settings raise
-alarms on clips where the gate never closes. Measure on many paired clips
-instead:
+On that one video the first alarm (STALLED) comes 3.6 s after the gate
+closes. **One video is not a result.** Measure on many paired clips, each
+event clip matched with a no-event twin from the same seed:
 
 ```bash
-# 20 event clips + 20 matching no-event clips, scored against ground truth
-python src/evaluate.py --split dev --clips 20 --tag baseline
+python src/evaluate.py --split dev --clips 40 --tag mytest
 ```
 
-Current baseline: 37.5 % clip accuracy, specificity 10 %. What accuracy
-means here, and the plan to raise it, is in `docs/ROADMAP.md`.
+| Version (80 dev clips) | Accuracy | False alarms / h | Median warning |
+|---|---|---|---|
+| original logic | 37.5 % (40 clips) | 291 | 1.7 s |
+| current | **97.5 %** (CI 91–99) | 1.7 | 4.0 s |
+
+These are development-split numbers, synthetic scenes, settings tuned on
+part of them. What accuracy means here, what changed and why, and what
+remains before a number can be reported, is in `docs/ROADMAP.md`.
 
 ### On real video
 
@@ -98,6 +102,8 @@ src/
   aws_iot.py           AWS IoT Core publisher (--aws-iot)
   make_test_video.py   synthetic crowd with known ground-truth events
   evaluate.py          paired event / no-event clips, scored -> accuracy
+  separability.py      is there a signal at all? (AUC, before tuning)
+tests/                 unit tests:  python -m pytest tests -q
 docs/
   ESP32_CAM_SETUP.md   camera node setup (hardware task)
   AWS_IOT_SETUP.md     AWS IoT Core setup + first test (cloud task)
@@ -121,10 +127,15 @@ it either missed the bottleneck or flooded on noise, because a gate always
 carries more pressure than open concourse. Each zone is now calibrated against
 its own baseline from the first `--calib-frames` of ordinary traffic.
 
-**Smoothing and persistence.** Raw per-frame pressure is mostly optical-flow
-noise. Pressure is smoothed with an EMA and a zone must stay above threshold for
-`--persist` consecutive frames. Without these the first test raised a false
-alarm at 13.5 s, before the disturbance began.
+**Smoothing and persistence, in seconds.** Raw per-frame values are mostly
+noise. Pressure is smoothed over `--tau-p` seconds, zone speed over `--tau-v`,
+and a condition must hold for `--persist-s` seconds before a zone escalates.
+Seconds, not frames, so the Pi at 6 fps and a laptop at 15 fps behave alike.
+
+**Velocity over a third of a second, not one frame.** Frame-to-frame motion is
+a pixel or two — the same size as pixel rounding and compression noise, which
+then dominated the velocity variance. Measuring over `--flow-dt 0.33` s raised
+the pressure signal's separability (AUC, event vs calm) from 0.53 to 0.96.
 
 **Flow is sampled at detected people, not over all pixels.** Crowd pressure is
 defined over *pedestrian* velocities. Averaging every pixel in a zone lets empty
@@ -147,10 +158,11 @@ the network is loaded by the crowd itself.
 - `--auto-scale` assumes 0.45 m shoulder width.
 - Stock COCO YOLO detects whole bodies, which are occluded above roughly
   4 people/m². A head-detection model is needed for genuinely packed crowds.
-- Measured on 40 paired synthetic clips, the README settings give 37.5 %
-  clip accuracy and raise WARNING on 18 of 20 clips where nothing happens.
-  The earlier "zero false alarms, 1.1 s latency" came from a single video
-  and does not reproduce. See `docs/ROADMAP.md`.
+- Accuracy is measured on synthetic scenes only, and the synthetic crowd
+  peaks around 0.5 people/m² with people allowed to overlap. Not yet a
+  claim about real crowds. See `docs/ROADMAP.md`.
+- On the synthetic benchmark the flow-breakdown indicator makes most of the
+  detections; pressure alone catches about a third of events.
 
 ---
 

@@ -23,6 +23,7 @@ import signal
 import sys
 import json
 import time
+from collections import deque
 import numpy as np
 import cv2
 
@@ -31,15 +32,42 @@ import cv2
 # ----------------------------------------------------------------------
 
 def detect_blob(frame):
-    """Dark circles on a light background. Only for the synthetic video."""
+    """Dark circles on a light background. Only for the synthetic video.
+
+    In a jam the circles touch and merge into one blob. Throwing large
+    blobs away (as the first version did) makes the measured density FALL
+    exactly as the real density rises. Instead a merged blob is counted as
+    area / area-of-one-person, and its pixels are split into that many
+    centres with k-means so each person still gets a velocity sample.
+    """
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    _, th = cv2.threshold(gray, 120, 255, cv2.THRESH_BINARY_INV)
-    n, _, stats, cent = cv2.connectedComponentsWithStats(th, 8)
+    # people are drawn at grey 40, the gate barriers at 90, the floor at
+    # 235. A cut at 65 keeps the barriers out; at 120 each barrier became
+    # one giant "blob" worth ~27 people.
+    _, th = cv2.threshold(gray, 65, 255, cv2.THRESH_BINARY_INV)
+    n, labels, stats, cent = cv2.connectedComponentsWithStats(th, 8)
+    area = stats[1:, cv2.CC_STAT_AREA]
+    single = area[(area > 12) & (area < 150)]
+    one = float(np.median(single)) if len(single) else 80.0
     pts, wid = [], []
     for i in range(1, n):
-        if 12 < stats[i, cv2.CC_STAT_AREA] < 400:
+        a = stats[i, cv2.CC_STAT_AREA]
+        if a <= 12:
+            continue                                  # speck of noise
+        k = max(1, int(round(a / one)))
+        if k == 1:
             pts.append((cent[i][0], cent[i][1]))
-            wid.append(stats[i, cv2.CC_STAT_WIDTH])
+            wid.append(stats[i, cv2.CC_STAT_WIDTH])   # scale from singles only
+            continue
+        x0, y0, w, h = stats[i, :4]
+        ys, xs = np.nonzero(labels[y0:y0 + h, x0:x0 + w] == i)
+        xy = np.stack([xs + x0, ys + y0], 1).astype(np.float32)
+        cv2.setRNGSeed(i)                             # repeatable runs
+        _, _, centres = cv2.kmeans(
+            xy, k, None,
+            (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.5),
+            1, cv2.KMEANS_PP_CENTERS)
+        pts.extend(map(tuple, centres))
     return (np.array(pts, np.float32).reshape(-1, 2),
             np.array(wid, np.float32).reshape(-1))
 
@@ -79,6 +107,7 @@ class YoloDetector:
 class ZoneGrid:
     def __init__(self, w, h, gx, gy, px_per_m):
         self.gx, self.gy = gx, gy
+        self.px_per_m = px_per_m
         self.cw, self.ch = w / gx, h / gy
         # ground area of one cell. px_per_m is a single scalar, which
         # assumes a roughly overhead camera. For a tilted view you need a
@@ -102,58 +131,193 @@ class ZoneGrid:
                 int((ix + 1) * self.cw), int((iy + 1) * self.ch))
 
 
-def zone_stats(grid, pts, flow, fps, mode="detections", min_samples=3):
-    """Returns rho, mean speed, variance of speed and pressure per zone.
+def zone_stats(grid, pts, flow, dt, flow_scale, mode="detections",
+               min_samples=3):
+    """Returns rho, mean speed, velocity variance and pressure per zone.
+
+    Units: rho in people/m^2, speeds in m/s, Var(v) in m^2/s^2, so
+    pressure is in 1/s^2, the same unit as Helbing's (critical ~0.02 /s^2).
+    The flow field is in pixels of the DOWNSCALED image, measured over dt
+    seconds, so one flow pixel = 1 / (flow_scale * px_per_m) metres.
+
+    Var(v) is the variance of the velocity VECTOR, Var(vx) + Var(vy), as in
+    Helbing's definition. Variance of the speed alone scores two groups
+    pushing into each other at the same speed as zero.
 
     mode="detections"  sample the flow field AT each detected person.
                        This is what crowd pressure actually means: the
-                       variance of PEDESTRIAN speeds. Correct, and immune
-                       to empty floor, shadows and reflections.
+                       variance of PEDESTRIAN velocities. Correct, and
+                       immune to empty floor, shadows and reflections.
 
-    mode="pixels"      average the flow over every pixel in the zone.
-                       Cheaper, but in a half-empty zone the value is
-                       dominated by background noise rather than by
-                       people. Kept only for comparison in the report.
+    mode="pixels"      use every pixel in the zone. Cheaper, but in a
+                       half-empty zone the value is dominated by background
+                       noise rather than by people. Kept only for
+                       comparison in the report.
     """
     n = grid.n
     zi = grid.index(pts)
     counts = np.bincount(zi, minlength=n).astype(float)
     rho = counts / grid.cell_area_m2
+    to_mps = 1.0 / (flow_scale * grid.px_per_m * dt)
 
     fh, fw = flow.shape[:2]
     mean = np.zeros(n)
     var = np.zeros(n)
+
+    def moments(idx, v, c):
+        spd = np.linalg.norm(v, axis=1)
+        s_sp = np.bincount(idx, weights=spd, minlength=n)
+        sx = np.bincount(idx, weights=v[:, 0], minlength=n)
+        sy = np.bincount(idx, weights=v[:, 1], minlength=n)
+        s2 = np.bincount(idx, weights=(v * v).sum(1), minlength=n)
+        c = np.maximum(c, 1)
+        # E|v|^2 - |E v|^2 = Var(vx) + Var(vy)
+        vv = np.maximum(s2 / c - (sx / c) ** 2 - (sy / c) ** 2, 0.0)
+        return s_sp / c, vv
 
     if mode == "detections":
         if len(pts):
             # map image coords -> flow-field coords (flow is downscaled)
             fx = np.clip((pts[:, 0] * fw / (grid.cw * grid.gx)).astype(int), 0, fw - 1)
             fy = np.clip((pts[:, 1] * fh / (grid.ch * grid.gy)).astype(int), 0, fh - 1)
-            v = flow[fy, fx]                      # one vector per person
-            spd = np.linalg.norm(v, axis=1) * fps  # px per second
-            s1 = np.bincount(zi, weights=spd, minlength=n)
-            s2 = np.bincount(zi, weights=spd * spd, minlength=n)
-            c = counts.copy()
-            ok = c >= min_samples        # variance of 1-2 people is meaningless
-            c[c == 0] = 1
-            mean = s1 / c
-            var = np.where(ok, np.maximum(s2 / c - (s1 / c) ** 2, 0.0), 0.0)
+            v = flow[fy, fx] * to_mps             # one velocity per person, m/s
+            mean, vv = moments(zi, v, counts)
+            ok = counts >= min_samples   # variance of 1-2 people is meaningless
+            var = np.where(ok, vv, 0.0)
     else:
-        mag = np.linalg.norm(flow, axis=2) * fps
         ys, xs = np.mgrid[0:fh, 0:fw]
         sx, sy = fw / grid.gx, fh / grid.gy
         idx = (np.clip((ys // sy).astype(int), 0, grid.gy - 1) * grid.gx +
                np.clip((xs // sx).astype(int), 0, grid.gx - 1)).ravel()
-        m = mag.ravel()
-        s1 = np.bincount(idx, weights=m, minlength=n)
-        s2 = np.bincount(idx, weights=m * m, minlength=n)
         cnt = np.bincount(idx, minlength=n).astype(float)
-        cnt[cnt == 0] = 1
-        mean = s1 / cnt
-        var = np.maximum(s2 / cnt - mean ** 2, 0.0)
+        mean, var = moments(idx, flow.reshape(-1, 2) * to_mps, cnt)
 
     pressure = rho * var
     return rho, mean, var, pressure, counts
+
+
+# ----------------------------------------------------------------------
+# decision logic
+# ----------------------------------------------------------------------
+
+class RiskEstimator:
+    """Turns per-zone measurements into SAFE / WARNING / STALLED / CRITICAL.
+
+    Two indicators, each smoothed over its own time constant:
+
+    PRESSURE (WARNING). Smoothed over tau_p seconds and compared in LOG
+    space with the zone's own calibration median: z = (log P - median) / s.
+    Each zone keeps its own normal level, because a gate always carries
+    more pressure than open floor. The spread s is pooled over ALL zones:
+    ~13 s of one zone is too little to estimate how much it fluctuates,
+    all zones together are not. Log space, because pressure is a product
+    of two noisy terms and its fluctuations are multiplicative.
+
+    FLOW BREAKDOWN (STALLED). Zone speed, smoothed over tau_v seconds,
+    below stall_speed x the zone's normal speed while at least min_people
+    are in it. Normal speed is learned only from calibration frames where
+    the zone held that many people; a zone that was empty during
+    calibration borrows the scene's median instead of a meaningless 0.
+    On the synthetic benchmark this indicator carries most of the
+    detections, consistent with Helbing's finding that flow breakdown
+    precedes the pressure rise.
+
+    CRITICAL: very high pressure (z >= k_crit), or a breakdown that has
+    lasted crit_stall_s seconds.
+
+    Every condition must hold for persist_s seconds before the zone's
+    state changes. All times are in seconds and use the measured time
+    between frames, so a Pi at 6 fps and a laptop at 15 fps behave alike.
+    """
+
+    def __init__(self, n, tau_p=0.5, tau_v=2.0, k_warn=6.0, k_crit=8.0,
+                 persist_s=1.0, stall_speed=0.7, min_people=4,
+                 crit_stall_s=3.0, eps=1e-4):
+        self.n = n
+        self.tau_p, self.tau_v = tau_p, tau_v
+        self.k_warn, self.k_crit = k_warn, k_crit
+        self.persist_s, self.crit_stall_s = persist_s, crit_stall_s
+        self.stall_speed, self.min_people, self.eps = stall_speed, min_people, eps
+        self.calibrated = False
+        self.reset_smoothing()
+        self.base_L, self.base_V, self.base_N = [], [], []
+        self.warn_s = np.zeros(n)
+        self.crit_s = np.zeros(n)
+        self.stall_s = np.zeros(n)
+
+    def reset_smoothing(self):
+        """Call when the scale changes: old smoothed values are in old units."""
+        self.P = self.V = self.N = None
+        self.t_prev = None
+
+    def update(self, t, rho, var, mean, counts):
+        """Feed one frame's raw per-zone values; returns smoothed pressure."""
+        dt = 0.0 if self.t_prev is None else max(t - self.t_prev, 1e-6)
+        self.t_prev, self.dt = t, dt
+        P_raw = rho * var
+        if self.P is None:
+            self.P, self.V, self.N = P_raw.copy(), mean.copy(), counts.copy()
+        else:
+            ap = 1 - np.exp(-dt / self.tau_p)
+            av = 1 - np.exp(-dt / self.tau_v)
+            self.P += ap * (P_raw - self.P)
+            self.V += av * (mean - self.V)
+            self.N += av * (counts - self.N)
+        return self.P
+
+    def add_baseline(self):
+        self.base_L.append(np.log(self.P + self.eps))
+        self.base_V.append(self.V.copy())
+        self.base_N.append(self.N.copy())
+
+    def calibrate(self):
+        L, V, N = (np.stack(x) for x in (self.base_L, self.base_V, self.base_N))
+        # Learn each zone's normal level only from frames where it held
+        # enough people to measure. A near-empty frame has no speed and
+        # zero velocity variance; counting those as "normal" makes the
+        # baseline far too low, and ordinary traffic later looks extreme.
+        ok = N >= self.min_people
+        need = max(3, int(0.15 * len(L)))
+        enough = ok.sum(axis=0) >= need
+        self.borrowed = int((~enough).sum())
+
+        med = np.full(self.n, np.nan)
+        dev = []
+        vb = np.full(self.n, np.nan)
+        for k in np.flatnonzero(enough):
+            Lk = L[ok[:, k], k]
+            med[k] = np.median(Lk)
+            dev.append(np.median(np.abs(Lk - med[k])))
+            vb[k] = np.median(V[ok[:, k], k])
+        # zones too empty to calibrate borrow the scene's typical value
+        self.med = np.where(enough, med, np.nanmedian(med) if dev else 0.0)
+        self.s = max(1.4826 * float(np.median(dev)) if dev else 1.0, 1e-3)
+        self.base_speed = np.where(enough, vb,
+                                   np.nanmedian(vb) if dev else 1.0)
+        self.calibrated = True
+
+    def states(self):
+        dt, tol = self.dt, 1e-6
+        z = (np.log(self.P + self.eps) - self.med) / self.s
+        stalled = ((self.V < self.stall_speed * self.base_speed) &
+                   (self.N >= self.min_people))
+        # seconds each condition has held without a break
+        self.warn_s = np.where(z >= self.k_warn, self.warn_s + dt, 0.0)
+        self.crit_s = np.where(z >= self.k_crit, self.crit_s + dt, 0.0)
+        self.stall_s = np.where(stalled, self.stall_s + dt, 0.0)
+        p = self.persist_s - tol
+        out = []
+        for k in range(self.n):
+            if self.crit_s[k] >= p or self.stall_s[k] >= self.crit_stall_s - tol:
+                out.append("CRITICAL")
+            elif self.stall_s[k] >= p:
+                out.append("STALLED")
+            elif self.warn_s[k] >= p:
+                out.append("WARNING")
+            else:
+                out.append("SAFE")
+        self.z = z
+        return out
 
 
 # ----------------------------------------------------------------------
@@ -188,6 +352,14 @@ def main():
                          "and only sensible for a roughly overhead view, but "
                          "far better than an invented number.")
     ap.add_argument("--flow-scale", type=float, default=0.35)
+    ap.add_argument("--flow-dt", type=float, default=0.33,
+                    help="seconds between the two images optical flow "
+                         "compares. Frame-to-frame motion is a pixel or two, "
+                         "the same size as pixel rounding, sensor noise and "
+                         "compression artefacts, which then dominate the "
+                         "velocity variance. Over a third of a second people "
+                         "move ~10x further and the noise does not grow. "
+                         "0 = consecutive frames (the old behaviour).")
     ap.add_argument("--flow-at", choices=["detections", "pixels"],
                     default="detections",
                     help="where to sample optical flow. 'detections' uses "
@@ -199,21 +371,28 @@ def main():
                          "speed variance means anything")
     ap.add_argument("--calib-frames", type=int, default=120,
                     help="frames of ordinary traffic used to set thresholds")
-    ap.add_argument("--warn-mult", type=float, default=1.6)
-    ap.add_argument("--crit-mult", type=float, default=2.2)
-    ap.add_argument("--ema", type=float, default=0.12,
-                    help="smoothing factor for pressure. Crowd pressure "
-                         "changes over seconds, so a raw per-frame value "
-                         "is mostly noise.")
-    ap.add_argument("--stall-speed", type=float, default=0.60,
-                    help="a zone is 'stalled' when its mean speed drops "
-                         "below this fraction of its own baseline speed")
-    ap.add_argument("--stall-density", type=float, default=1.10,
-                    help="...while density stays at least this fraction of "
-                         "its baseline. Speed DOWN while density UP is the signature.")
-    ap.add_argument("--persist", type=int, default=8,
-                    help="consecutive frames a zone must stay above a "
-                         "threshold before the state escalates")
+    # decision logic: see RiskEstimator. Defaults chosen on the dev split of
+    # src/evaluate.py; see docs/ROADMAP.md before changing them.
+    ap.add_argument("--tau-p", type=float, default=0.5,
+                    help="seconds over which pressure is smoothed")
+    ap.add_argument("--tau-v", type=float, default=2.0,
+                    help="seconds over which zone speed and count are "
+                         "smoothed for the flow-breakdown indicator")
+    ap.add_argument("--k-warn", type=float, default=6.0,
+                    help="WARNING when log pressure is this many robust "
+                         "standard deviations above the zone's normal level")
+    ap.add_argument("--k-crit", type=float, default=8.0,
+                    help="CRITICAL at this many")
+    ap.add_argument("--stall-speed", type=float, default=0.70,
+                    help="STALLED when a zone's speed drops below this "
+                         "fraction of its normal speed...")
+    ap.add_argument("--min-people", type=int, default=4,
+                    help="...with at least this many people in the zone")
+    ap.add_argument("--crit-stall-s", type=float, default=3.0,
+                    help="a breakdown lasting this many seconds is CRITICAL")
+    ap.add_argument("--persist-s", type=float, default=1.0,
+                    help="seconds a condition must hold before a zone's "
+                         "state escalates")
     ap.add_argument("--event-frame", type=int, default=None,
                     help="ground-truth frame of the event, to report lead time")
     ap.add_argument("--csv", default=None,
@@ -265,9 +444,8 @@ def main():
     fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
     if is_stream and (fps <= 1 or fps > 120):
         fps = 10.0          # MJPEG streams rarely report a usable value
-        print(f"[warn] stream did not report a frame rate; assuming {fps} fps."
-              " Speeds are in px/s, so this scales Var(v) - keep it the same "
-              "across runs you compare.")
+        print(f"[warn] stream did not report a frame rate; assuming {fps} fps"
+              " for timing. Velocities use the measured time between frames.")
     W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     grid = ZoneGrid(W, H, gx, gy, args.px_per_m)
@@ -317,18 +495,14 @@ def main():
     cw.writerow(["frame", "t_s", "zone", "count", "rho", "mean_speed",
                  "var_speed", "pressure", "state"])
 
-    prev_gray = None
-    baseline = []
+    # recent (time, grey image) pairs; flow compares the newest with the one
+    # about --flow-dt seconds older
+    hist = deque()
     width_samples = []
-    warn_run = np.zeros(grid.n, int)
-    crit_run = np.zeros(grid.n, int)
-    stall_run = np.zeros(grid.n, int)
-    P_s = None
-    base_speed = base_rho = None
-    speed_hist, rho_hist = [], []
-    first_stall = None
-    T_warn = T_crit = None
-    first_warn = first_crit = None
+    risk = RiskEstimator(grid.n, args.tau_p, args.tau_v, args.k_warn,
+                         args.k_crit, args.persist_s, args.stall_speed,
+                         args.min_people, args.crit_stall_s)
+    first_stall = first_warn = first_crit = None
     f = 0
     t0 = time.time()
 
@@ -360,31 +534,35 @@ def main():
                     time.sleep(1.0)
                     cap = cv2.VideoCapture(args.source)
                     misses = 0
-                    prev_gray = None
+                    hist.clear()
                 continue
             break
         misses = 0
 
         small = cv2.resize(frame, None, fx=args.flow_scale, fy=args.flow_scale)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        if prev_gray is None:
-            prev_gray = gray
+        # a file's clock is its frame number; a live stream drops frames
+        # under load, so there the real arrival time is the only honest one
+        t_now = time.monotonic() if is_stream else f / fps
+        hist.append((t_now, gray))
+        while len(hist) > 2 and t_now - hist[1][0] >= args.flow_dt:
+            hist.popleft()
+        if len(hist) < 2:
             f += 1
             continue
+        t_old, old_gray = hist[0]
+        dt = t_now - t_old
 
         flow = cv2.calcOpticalFlowFarneback(
-            prev_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
-        prev_gray = gray
+            old_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
 
         pts, widths = detect(frame)
         if args.auto_scale and len(widths):
             width_samples.extend(widths.tolist())
-        rho, mean, var, P_raw, counts = zone_stats(grid, pts, flow, fps,
-                                                   args.flow_at, args.min_samples)
-        # exponential moving average per zone
-        P_s = P_raw.copy() if P_s is None else \
-            args.ema * P_raw + (1 - args.ema) * P_s
-        P = P_s
+        rho, mean, var, P_raw, counts = zone_stats(grid, pts, flow, dt,
+                                                   args.flow_scale, args.flow_at,
+                                                   args.min_samples)
+        P = risk.update(t_now, rho, var, mean, counts)
 
         # threshold calibration from ordinary traffic at the start
         scale_end = min(60, max(10, args.calib_frames // 4))
@@ -403,53 +581,23 @@ def main():
             print(f"[check] rho = count / {grid.cell_area_m2:.1f}   "
                   f"(so 6 people in a zone -> rho = "
                   f"{6/grid.cell_area_m2:.3f})")
-            baseline.clear(); speed_hist.clear(); rho_hist.clear()
+            # smoothed values so far are in the old units: start again
+            risk.reset_smoothing()
+            P = risk.update(t_now, rho, var, mean, counts)
 
         if f < args.calib_frames:
             if not (args.auto_scale and f < scale_end):
-                baseline.append(P.copy())   # keep every zone separately
-                speed_hist.append(mean.copy())
-                rho_hist.append(rho.copy())
+                risk.add_baseline()
             states = ["CALIB"] * grid.n
         else:
-            if T_warn is None:
-                # PER-ZONE thresholds. A gate or a stairwell always carries
-                # more pressure than an open concourse, so one global number
-                # either misses the gate or floods you with false alarms.
-                B = np.stack(baseline)                    # frames x zones
-                b = np.percentile(B, 90, axis=0)
-                b = np.maximum(b, np.percentile(B, 90) * 0.25)  # floor
-                T_warn, T_crit = args.warn_mult * b, args.crit_mult * b
-                base_speed = np.median(np.stack(speed_hist), axis=0)
-                base_rho = np.median(np.stack(rho_hist), axis=0)
-                print(f"[calib] per-zone baseline P90: "
-                      f"min={b.min():.2f} med={np.median(b):.2f} max={b.max():.2f}")
-            # a single noisy frame must not raise an alarm: a zone has to
-            # stay above the threshold for --persist frames in a row
-            warn_run = np.where(P >= T_warn, warn_run + 1, 0)
-            crit_run = np.where(P >= T_crit, crit_run + 1, 0)
-            # SECOND INDICATOR: flow breakdown. A jam that has gone
-            # completely still produces almost no optical flow, so Var(v)
-            # collapses and pressure alone reads it as safe. That is the
-            # most dangerous state there is. Helbing found the flow drop
-            # appeared over 30 min before the 2006 crush, earlier than the
-            # pressure rise. So we watch for speed falling while density
-            # holds up.
-            stalled = ((mean < args.stall_speed * np.maximum(base_speed, 1e-6)) &
-                       (rho > args.stall_density * np.maximum(base_rho, 1e-6)) &
-                       (rho > 0))
-            stall_run = np.where(stalled, stall_run + 1, 0)
-
-            states = []
-            for k in range(grid.n):
-                if crit_run[k] >= args.persist:
-                    states.append("CRITICAL")
-                elif stall_run[k] >= args.persist * 2:
-                    states.append("STALLED")      # jam with no movement
-                elif warn_run[k] >= args.persist:
-                    states.append("WARNING")
-                else:
-                    states.append("SAFE")
+            if not risk.calibrated:
+                risk.calibrate()
+                print(f"[calib] pressure: per-zone median "
+                      f"{np.exp(np.median(risk.med)):.4f} /s^2, pooled log "
+                      f"spread {risk.s:.3f}  |  normal speed: median "
+                      f"{np.median(risk.base_speed):.2f} m/s, "
+                      f"{risk.borrowed} zone(s) too empty to calibrate")
+            states = risk.states()
             if first_stall is None and "STALLED" in states:
                 first_stall = f
             if first_warn is None and "WARNING" in states:
@@ -460,15 +608,15 @@ def main():
         t_s = f / fps
         for k in range(grid.n):
             cw.writerow([f, f"{t_s:.2f}", k, int(counts[k]), f"{rho[k]:.3f}",
-                         f"{mean[k]:.2f}", f"{var[k]:.2f}",
-                         f"{P[k]:.3f}", states[k]])
+                         f"{mean[k]:.3f}", f"{var[k]:.5f}",
+                         f"{P[k]:.5f}", states[k]])
 
         if client and f % 5 == 0:      # metadata only, never video
             client.publish(args.topic, json.dumps({
                 "t": round(t_s, 2),
                 "rho": [round(x, 3) for x in rho],
-                "var": [round(x, 2) for x in var],
-                "P": [round(x, 3) for x in P],
+                "var": [round(x, 5) for x in var],
+                "P": [round(x, 5) for x in P],
                 "state": states,
             }))
 
@@ -491,8 +639,8 @@ def main():
                 "zones": {
                     "count": [int(c) for c in counts],
                     "rho": [round(float(x), 3) for x in rho],
-                    "var": [round(float(x), 2) for x in var],
-                    "P": [round(float(x), 3) for x in P],
+                    "var": [round(float(x), 5) for x in var],
+                    "P": [round(float(x), 5) for x in P],
                     "state": states,
                 },
             })
@@ -509,7 +657,7 @@ def main():
                     cv2.rectangle(ov, (x0, y0), (x1, y1), col, -1)
                     vis = cv2.addWeighted(ov, 0.25, vis, 0.75, 0)
                 cv2.rectangle(vis, (x0, y0), (x1, y1), col, 1)
-                cv2.putText(vis, f"P={P[k]:.1f}", (x0 + 4, y0 + 16),
+                cv2.putText(vis, f"P={P[k]:.3f}", (x0 + 4, y0 + 16),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1)
             for (x, y) in pts:
                 cv2.circle(vis, (int(x), int(y)), 2, (0, 0, 0), -1)
@@ -544,7 +692,10 @@ def main():
         #                       That is what matters for safety, and you can
         #                       only measure it on footage of a real
         #                       incident with a known collapse time.
-        for name, fr in (("WARNING", first_warn), ("CRITICAL", first_crit)):
+        alarms = [x for x in (first_warn, first_stall, first_crit) if x is not None]
+        first_any = min(alarms) if alarms else None
+        for name, fr in (("first alarm", first_any), ("WARNING", first_warn),
+                         ("STALLED", first_stall), ("CRITICAL", first_crit)):
             if fr is None:
                 print(f"{name}: never raised")
             elif fr < args.event_frame:
@@ -575,10 +726,11 @@ if __name__ == "__main__":
 #    pixels. Until you do that, your rho is in 'people per pixel-area'
 #    and only comparable within one camera.
 #
-# 3. THRESHOLDS. T_warn and T_crit are derived here from the first
-#    --calib-frames of ordinary traffic. That is deliberate: a fixed
-#    number copied from another venue means nothing. Say this in the
-#    report.
+# 3. THRESHOLDS. Each zone's normal pressure and speed are learned from
+#    the first --calib-frames of ordinary traffic. That is deliberate: a
+#    fixed number copied from another venue means nothing. --k-warn,
+#    --stall-speed etc. are multiples of that baseline, chosen on the dev
+#    split of src/evaluate.py. Say both in the report.
 #
 # 4. FLOW COST. Farneback at full resolution will not hold 15 fps on a
 #    Pi. --flow-scale 0.35 is why it is downscaled. Report the frame rate

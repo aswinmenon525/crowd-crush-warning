@@ -51,6 +51,10 @@ def main():
                     help="frames from gate closing to full standstill")
     ap.add_argument("--no-event", action="store_true",
                     help="negative control: the gate never closes")
+    ap.add_argument("--dump-positions", default=None, metavar="NPZ",
+                    help="also save every person's true position per frame, "
+                         "to measure the detector and the speed estimate "
+                         "against ground truth")
     args = ap.parse_args()
 
     rng = np.random.default_rng(args.seed)
@@ -66,6 +70,7 @@ def main():
 
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     vw = cv2.VideoWriter(args.out, fourcc, FPS, (W, H))
+    track = [] if args.dump_positions else None
 
     for f in range(n_frames):
         gate_on = f >= event_frame
@@ -110,8 +115,13 @@ def main():
                 cv2.circle(frame, (int(x), int(y)), 5, (40, 40, 40), -1)
 
         vw.write(frame)
+        if track is not None:
+            track.append(pos.copy())
 
     vw.release()
+    if track is not None:
+        np.savez_compressed(args.dump_positions, pos=np.stack(track),
+                            fps=FPS, width=W, height=H)
 
     truth = {"fps": FPS, "n_frames": n_frames, "seed": args.seed,
              "event": not args.no_event,

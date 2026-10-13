@@ -76,11 +76,19 @@ auto-numbered run logs, GitHub repo with the team onboarded.
 False alarms before the event: **0**
 
 **Superseded (13 Oct 2026).** The single-video numbers above do not
-reproduce (this run: WARNING 24.1 s, CRITICAL 30.7 s, STALLED 23.8 s) and
-one video is not a result. `src/evaluate.py` now scores 20 event clips and
-20 paired no-event clips (dev seeds). Baseline with the README settings:
-**37.5 % clip accuracy**, sensitivity 65 %, specificity 10 %, 291 false
-alarms/hour. Definitions, dev/test rule and task plan: `docs/ROADMAP.md`.
+reproduce, and one video is not a result. `src/evaluate.py` scores paired
+event / no-event clips; see `docs/ROADMAP.md` for definitions and history.
+
+| Version | Dev clips | Accuracy | FA/h | Median / P95 warning |
+|---|---|---|---|---|
+| original logic | 40 | 37.5 % | 291 | 1.7 / 7.7 s |
+| after Task 2 | 80 | **97.5 %** (CI 91–99) | 1.7 | 4.0 / 6.3 s |
+
+Task 2 changed: blob detector counts merged blobs; velocity over 1/3 s in
+m/s as a vector; `RiskEstimator` (log-space per-zone pressure z, slowdown
+indicator, times in seconds, baselines only from frames with >= 4 people).
+Flow breakdown (STALLED) makes most detections; pressure alone ~1/3.
+Test split (seeds 1000+) not yet run: do not run it before Task 3.
 
 **Real footage** (overhead concourse, 341 frames, 1280x720):
 - Scale: median person 35.9 px / 0.45 m = **79.9 px/m**
@@ -144,7 +152,7 @@ crush, earlier than the pressure rise at ~10 min.
 ```bash
 # synthetic test
 python src/crowd_risk.py --source data/test_crowd.mp4 --detector blob \
-    --grid 6x4 --calib-frames 250 --persist 10 --auto-scale 0.45 \
+    --grid 6x4 --calib-frames 250 --auto-scale 0.45 \
     --event-frame 300 --annotate outputs/annotated.mp4
 
 # real video

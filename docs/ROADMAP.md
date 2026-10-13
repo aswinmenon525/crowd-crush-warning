@@ -99,46 +99,76 @@ Baseline numbers: see the results log at the bottom.
 
 ---
 
-## Task 2 — Fix the metric
+## Task 2 — Fix the measurement, then the decision (done)
 
-The baseline's problem is false alarms. These sub-tasks each remove one
-cause. Do them one at a time and re-run the harness after each, so you can
-say in the report which change bought what (that is the ablation table).
+The plan was to fix the metric first. Measuring showed that was the wrong
+order: **the measurements themselves carried no signal**, so no threshold
+could have worked. The tool that showed it, `src/separability.py`, asks
+"is there a signal at all?" before any tuning: for each seed it compares the
+10 s after the gate closes with the same 10 s in the no-event twin, and
+reports AUC (0.5 = no signal, 1.0 = perfect separation).
 
-**2.1 Speed in m/s, not px/s.** After `--auto-scale` the pipeline knows
-pixels per metre but still reports speed in px/s. Divide by `px_per_m`.
-Var(v) then has units m²/s², pressure has units 1/s² — the same as Helbing's
-(critical ≈ 0.02 /s²). This changes no alarm by itself, but every later
-absolute threshold depends on it.
+| Signal (peak over zones, 10 s window) | AUC before | AUC after 2b |
+|---|---|---|
+| pressure ρ·Var(v) | 0.51 | **0.95** |
+| density ρ | 0.47 | 0.62 |
+| slowdown (normal speed ÷ current speed) | 1.00 | 0.97 |
 
-**2.2 Variance of velocity, not speed.** Today `Var` is taken over the speed
-*magnitude*. Helbing's pressure uses the velocity *vector*:
-`Var(v) = Var(vx) + Var(vy)`. Two groups pushing into each other at the same
-speed have identical speeds (variance 0) but opposite velocities (variance
-large) — exactly the counter-flow situation that kills people.
+Slowdown separated perfectly from the start; the old logic just never used
+it properly (see 2c).
 
-**2.3 Thresholds that understand noise.** Now: alarm at 1.6 × the zone's
-90th percentile during calibration. P90 of 250 noisy frames is itself noisy,
-and a multiplier does not account for how much a zone fluctuates. Replace
-with `median + k · MAD` (median absolute deviation) per zone: a quiet zone
-gets a tight threshold, a jittery one a wide one. Add **hysteresis** — enter
-WARNING at `k_on`, leave only below `k_off < k_on` — so one zone flickering
-around the threshold counts as one episode, not ten.
+**2a. Detector: count people, not blobs.** `make_test_video.py
+--dump-positions` now saves true positions so the detector can be checked
+against ground truth. Two bugs:
+- touching people merge into one blob, and blobs over 400 px² were thrown
+  away, so in the jam region the true count rose 45 → 181 while the
+  detected count stayed at ~40. Now a merged blob counts as
+  area ÷ one person's area and is split with k-means.
+- the gate barriers (grey 90) passed the 120 threshold; at 65 they don't.
 
-**2.4 Time in seconds, not frames.** `--persist 10` means 0.67 s at 15 fps
-and 1.7 s at 6 fps. The EMA has the same problem. Express both in seconds
-and use the measured time between frames, so the Pi, the laptop and the
-synthetic clips behave the same.
+Calm-scene detection went from ~89 % to 98–100 %. The jam count now rises
+(44 → 85), but not to 181: 124 of those 181 people overlap another by more
+than half a body, which no camera could count. That is a generator
+problem, fixed in Task 3.
 
-**2.5 STALLED in zones that were empty during calibration.** A zone whose
-baseline speed is 0 can never satisfy "speed < 0.6 × baseline". Fall back to
-an absolute slow speed (e.g. 0.2 m/s, possible once 2.1 is done) when the
-baseline has too few samples.
+**2b. Velocity: over ⅓ s, in m/s, as a vector.** Velocity variance was
+~60 % too high in calm footage. The generator draws people at whole-pixel
+positions, so someone walking 2.2 px/frame appears to jump 2, 3, 2 px;
+that rounding alone adds more variance than the real spread of walking
+speeds. Real cameras have the same problem (sensor noise, compression).
+`--flow-dt 0.33` compares images a third of a second apart, so people move
+~10× further while the noise stays the same. Speeds are now in m/s (the
+calm crowd reads 1.33 m/s vs 1.35 true), Var(v) is the vector variance
+`Var(vx) + Var(vy)` as Helbing defines it, and pressure is in 1/s².
+Pressure AUC: 0.53 → 0.95.
 
-**Target after Task 2:** specificity ≥ 90 % on dev, sensitivity not worse
-than baseline.
+**2c. Decision logic rewritten as `RiskEstimator`.** Tried on logged runs
+first (seconds per experiment instead of minutes), then moved into the
+pipeline.
+- Pressure → WARNING: smoothed over 0.5 s, compared in log space with the
+  zone's own median, in units of a spread pooled over all zones (13 s of
+  one zone is too little to estimate its spread). WARNING at 6 spreads.
+- Slowdown → STALLED: zone speed smoothed over 2 s below 0.7 × the zone's
+  normal speed, with at least 4 people present. No "density must rise"
+  condition: it cost 12 points of accuracy.
+- CRITICAL: pressure at 8 spreads, or a breakdown lasting 3 s.
+- Every condition must hold for 1 s. All times are in seconds using the
+  measured time between frames.
 
----
+**2d. Learn "normal" only from frames where it can be measured.** Below
+3 people a zone has no velocity variance and no meaningful speed. Counting
+those frames as normal made a quiet zone's baseline far too low, so
+ordinary traffic later looked extreme (seed 33). Both baselines now use
+only frames with ≥ 4 people; zones that never had enough borrow the
+scene's typical value. `tests/test_risk.py` reproduces the seed 33 case.
+
+**Not done, and why.** Hysteresis: not needed at 1.7 false alarms/hour.
+Absolute density floor: meaningless while the synthetic crowd peaks at
+~0.5 people/m² (Task 3.2).
+
+**Lesson for the report.** Seeds 0–19 were tuned on and score 100 %;
+seeds 20–39 were looked at once (which exposed 2d) and score 95 %. A
+tuned number is optimistic. Only the test split counts.
 
 ## Task 3 — Make the test fair and harder
 

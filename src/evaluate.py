@@ -39,7 +39,7 @@ common way a student project ends up claiming an accuracy it does not have.
 Examples
     python src/evaluate.py --split dev --clips 20
     python src/evaluate.py --split dev --clips 20 \\
-        --pipeline "--detector blob --grid 6x4 --calib-frames 250 --persist 15"
+        --pipeline "--detector blob --grid 6x4 --calib-frames 250 --k-warn 5"
     python src/evaluate.py --split test --clips 50 --tag final
 """
 import argparse
@@ -58,9 +58,9 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 FPS = 15                                   # make_test_video.py frame rate
 
-# the README's synthetic-video settings: the baseline we are measuring
+# the synthetic-video settings; decision-logic defaults live in crowd_risk.py
 DEFAULT_PIPELINE = ("--detector blob --grid 6x4 --calib-frames 250 "
-                    "--persist 10 --auto-scale 0.45")
+                    "--auto-scale 0.45")
 
 SPLIT_SEED0 = {"dev": 0, "test": 1000}
 LEVELS = {"any": {"WARNING", "STALLED", "CRITICAL"},
@@ -71,7 +71,7 @@ LEVELS = {"any": {"WARNING", "STALLED", "CRITICAL"},
 # clip generation
 # ----------------------------------------------------------------------
 
-def clip_plan(split, n, ev_lo, ev_hi):
+def clip_plan(split, n, ev_lo, ev_hi, offset=0):
     """(name, seed, event_frame or None) for every clip in the split.
 
     The event time is drawn from the seed, so the same seed always gives
@@ -80,7 +80,7 @@ def clip_plan(split, n, ev_lo, ev_hi):
     """
     plan = []
     for i in range(n):
-        seed = SPLIT_SEED0[split] + i
+        seed = SPLIT_SEED0[split] + offset + i
         r = np.random.default_rng(seed + 7919)        # independent of the scene
         ev = int(round(r.uniform(ev_lo, ev_hi) * FPS))
         plan.append((f"pos_{seed:04d}", seed, ev))
@@ -219,6 +219,9 @@ def main():
     ap.add_argument("--clips", type=int, default=20,
                     help="seeds per split; each seed gives one positive and "
                          "one negative clip")
+    ap.add_argument("--seed-offset", type=int, default=0,
+                    help="start this many seeds into the split, e.g. to check "
+                         "tuned settings on dev seeds that were not tuned on")
     ap.add_argument("--duration", type=float, default=60.0)
     ap.add_argument("--event-window", type=float, nargs=2, default=[20, 35],
                     metavar=("LO_S", "HI_S"),
@@ -251,7 +254,8 @@ def main():
     os.makedirs(clip_dir, exist_ok=True)
     os.makedirs(run_dir, exist_ok=True)
 
-    plan = clip_plan(args.split, args.clips, *args.event_window)
+    plan = clip_plan(args.split, args.clips, *args.event_window,
+                     offset=args.seed_offset)
     t0 = time.time()
 
     def work(item):
@@ -300,6 +304,7 @@ def main():
 
     with open(os.path.join(run_dir, "summary.json"), "w") as fj:
         json.dump({"split": args.split, "clips_per_class": args.clips,
+                   "seed_offset": args.seed_offset,
                    "deadline_s": args.deadline,
                    "event_window_s": args.event_window,
                    "pipeline": args.pipeline, "results": summaries},
