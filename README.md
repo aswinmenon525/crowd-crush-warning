@@ -52,14 +52,18 @@ python src/crowd_risk.py --source data/test_crowd.mp4 --detector blob \
     --event-frame 300 --annotate outputs/annotated.mp4
 ```
 
-Expected:
+On that one video this prints WARNING at 24.1 s, STALLED at 23.8 s and
+CRITICAL at 30.7 s. **One video is not a result**: the same settings raise
+alarms on clips where the gate never closes. Measure on many paired clips
+instead:
 
+```bash
+# 20 event clips + 20 matching no-event clips, scored against ground truth
+python src/evaluate.py --split dev --clips 20 --tag baseline
 ```
-first WARNING  : 21.0 s   (1.1 s after the disturbance began)
-first CRITICAL : 27.1 s
-first STALLED  : 23.5 s
-false alarms before the event: 0
-```
+
+Current baseline: 37.5 % clip accuracy, specificity 10 %. What accuracy
+means here, and the plan to raise it, is in `docs/ROADMAP.md`.
 
 ### On real video
 
@@ -93,10 +97,12 @@ src/
   crowd_risk.py        detection + optical flow + per-zone pressure + MQTT
   aws_iot.py           AWS IoT Core publisher (--aws-iot)
   make_test_video.py   synthetic crowd with known ground-truth events
+  evaluate.py          paired event / no-event clips, scored -> accuracy
 docs/
   ESP32_CAM_SETUP.md   camera node setup (hardware task)
   AWS_IOT_SETUP.md     AWS IoT Core setup + first test (cloud task)
   PROGRESS_NOTE.md     what has been done, for the report
+  ROADMAP.md           what accuracy means, and the tasks to raise it
 data/                  input videos (gitignored)
 outputs/               annotated videos (gitignored)
 runs_csv/              auto-numbered per-run logs (gitignored)
@@ -141,9 +147,10 @@ the network is loaded by the crowd itself.
 - `--auto-scale` assumes 0.45 m shoulder width.
 - Stock COCO YOLO detects whole bodies, which are occluded above roughly
   4 people/m². A head-detection model is needed for genuinely packed crowds.
-- No accuracy claimed. What exists so far: detection rate vs manual count,
-  zero false alarms on ordinary footage, detection latency on synthetic ground
-  truth.
+- Measured on 40 paired synthetic clips, the README settings give 37.5 %
+  clip accuracy and raise WARNING on 18 of 20 clips where nothing happens.
+  The earlier "zero false alarms, 1.1 s latency" came from a single video
+  and does not reproduce. See `docs/ROADMAP.md`.
 
 ---
 

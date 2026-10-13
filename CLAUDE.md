@@ -75,6 +75,13 @@ auto-numbered run logs, GitHub repo with the team onboarded.
 
 False alarms before the event: **0**
 
+**Superseded (13 Oct 2026).** The single-video numbers above do not
+reproduce (this run: WARNING 24.1 s, CRITICAL 30.7 s, STALLED 23.8 s) and
+one video is not a result. `src/evaluate.py` now scores 20 event clips and
+20 paired no-event clips (dev seeds). Baseline with the README settings:
+**37.5 % clip accuracy**, sensitivity 65 %, specificity 10 %, 291 false
+alarms/hour. Definitions, dev/test rule and task plan: `docs/ROADMAP.md`.
+
 **Real footage** (overhead concourse, 341 frames, 1280x720):
 - Scale: median person 35.9 px / 0.45 m = **79.9 px/m**
 - Frame covers **16.0 x 9.0 m**; one zone = **12.0 m^2**
@@ -172,6 +179,9 @@ Zone numbering is left-to-right then top-to-bottom. For a 4x3 grid:
 ---
 
 ## Remaining work, in priority order
+
+Accuracy work is now tracked task by task in `docs/ROADMAP.md`
+(target: >= 85 % clip accuracy on the held-out test seeds).
 
 1. **AWS IoT Core** — replace the local broker. This is the graded cloud part.
 2. **Packet-loss experiment** — the key result. Run the same video with the
