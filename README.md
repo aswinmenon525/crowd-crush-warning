@@ -161,8 +161,9 @@ the network is loaded by the crowd itself.
 - Accuracy is measured on synthetic scenes only, and the synthetic crowd
   peaks around 0.5 people/m² with people allowed to overlap. Not yet a
   claim about real crowds. See `docs/ROADMAP.md`.
-- On the synthetic benchmark the flow-breakdown indicator makes most of the
-  detections; pressure alone catches about a third of events.
+- On the synthetic benchmark the accuracy comes from the flow-breakdown
+  indicator (96.2 % on its own); pressure alone catches 3 of 40 events.
+  The synthetic crowd never pushes, so it cannot test pressure fairly yet.
 
 ---
 

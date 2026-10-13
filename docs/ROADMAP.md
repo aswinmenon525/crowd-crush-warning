@@ -166,6 +166,30 @@ scene's typical value. `tests/test_risk.py` reproduces the seed 33 case.
 Absolute density floor: meaningless while the synthetic crowd peaks at
 ~0.5 people/m² (Task 3.2).
 
+**Ablation (80 dev clips) — read this before writing the novelty section.**
+
+| Variant | Accuracy | Sens. | Spec. | FA/h |
+|---|---|---|---|---|
+| full system | **97.5 %** | 97.5 % | 97.5 % | 1.7 |
+| slowdown only (`--k-warn 99 --k-crit 99`) | 96.2 % | 95 % | 97.5 % | 1.7 |
+| pressure only (`--stall-speed 0`) | 53.8 % | 7.5 % | 100 % | 0 |
+| full, one-frame velocity (`--flow-dt 0`) | 96.2 % | 95 % | 97.5 % | 1.7 |
+
+On this benchmark the accuracy comes from **flow breakdown**; pressure adds
+one clip. Pressure never false-alarms, but at a threshold that keeps it
+quiet on calm footage it catches 3 of 40 events. Measuring velocity over
+⅓ s matters for pressure (AUC 0.53 → 0.95) but barely for accuracy,
+because the slowdown indicator is robust to that noise.
+
+Two readings, and the report should give both:
+1. The synthetic scene cannot produce what pressure measures. Its people
+   slow down and stop; they never push, so there are no stop-and-go waves
+   or crowd turbulence — the regime in which Helbing found pressure
+   marked the critical moment. Task 3 adds that.
+2. Consistent with Helbing, flow breakdown is the earlier signal. The
+   two-indicator design is justified by the data; the claim that pressure
+   *alone* is the better alarm is not, yet.
+
 **Lesson for the report.** Seeds 0–19 were tuned on and score 100 %;
 seeds 20–39 were looked at once (which exposed 2d) and score 95 %. A
 tuned number is optimistic. Only the test split counts.
@@ -245,7 +269,7 @@ Not part of the accuracy number, but it is the graded cloud part.
 
 ---
 
-## Results log (dev split, 20 seeds = 40 clips, deadline 10 s)
+## Results log (dev split, deadline 10 s)
 
 Add a row every time you run the harness for a change you keep.
 
@@ -259,3 +283,13 @@ Reading the baseline: 18 of 20 calm clips raised WARNING (specificity 10 %),
 lucky — the no-event twin alarmed at the same moment. CRITICAL is quieter
 but fires too late on 15 of 20 events. The detector reacts to noise more
 than to the bottleneck; Task 2 targets exactly that.
+| 2a_detector | merged blobs counted, barriers excluded | 35.0 % | 60 % | 10 % | 301 | 1.4 / 6.9 s | 6 |
+| 2b_velocity | flow over ⅓ s, m/s, vector variance | 12.5 % | 25 % | 0 % | 375 | 1.4 / 3.0 s | 0 |
+| 2c_decision | RiskEstimator (seeds 0–19, tuned on) | 100 % (CI 91–100) | 100 % | 100 % | 0 | 4.0 / 6.4 s | 0 |
+| 2c on seeds 20–39 | first look at unseen seeds | 90.0 % (CI 77–96) | 90 % | 90 % | 23 | 3.8 / 6.2 s | 0 |
+| **2d_final** | baselines from occupied frames; **80 clips, seeds 0–39** | **97.5 %** (CI 91–99) | 97.5 % | 97.5 % | 1.7 | 4.0 / 6.3 s | 0 |
+| 2d, CRITICAL only | same run | 85.0 % (CI 76–91) | 70 % | 100 % | 0 | 6.2 / 9.8 s | 0 |
+
+2a and 2b look worse than the baseline because the old thresholds were
+built for the old (noisy) numbers; their effect shows in the AUC table, and
+becomes accuracy only once the decision logic is fixed in 2c.

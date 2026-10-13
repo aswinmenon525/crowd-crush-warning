@@ -87,7 +87,9 @@ event / no-event clips; see `docs/ROADMAP.md` for definitions and history.
 Task 2 changed: blob detector counts merged blobs; velocity over 1/3 s in
 m/s as a vector; `RiskEstimator` (log-space per-zone pressure z, slowdown
 indicator, times in seconds, baselines only from frames with >= 4 people).
-Flow breakdown (STALLED) makes most detections; pressure alone ~1/3.
+Ablation: slowdown alone 96.2 %, pressure alone 53.8 % (catches 3 of 40
+events). The synthetic crowd never pushes, so it cannot test pressure fairly;
+Task 3 adds that. Do not claim pressure is the better alarm until then.
 Test split (seeds 1000+) not yet run: do not run it before Task 3.
 
 **Real footage** (overhead concourse, 341 frames, 1280x720):
