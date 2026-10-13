@@ -326,6 +326,20 @@ class RiskEstimator:
 
 # least to most severe; same precedence as the per-zone state logic below
 RISK_ORDER = ["CALIB", "SAFE", "WARNING", "STALLED", "CRITICAL"]
+# status colours (BGR): green / amber / orange / red, grey while calibrating.
+# Always drawn with the state's name, so colour never carries meaning alone.
+STATE_BGR = {"CALIB": (150, 150, 150), "SAFE": (12, 163, 12),
+             "WARNING": (25, 178, 250), "STALLED": (90, 131, 236),
+             "CRITICAL": (59, 59, 208)}
+
+
+def _label(img, text, org, scale):
+    """Dark text on a small white box: readable on any background."""
+    (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+    x, y = org
+    cv2.rectangle(img, (x - 2, y - th - 3), (x + tw + 2, y + base), (255, 255, 255), -1)
+    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (30, 30, 30), 1,
+                cv2.LINE_AA)
 
 def main():
     ap = argparse.ArgumentParser()
@@ -649,20 +663,22 @@ def main():
             vis = frame.copy()
             for k in range(grid.n):
                 x0, y0, x1, y1 = grid.bbox(k)
-                col = {"SAFE": (120, 170, 120), "WARNING": (60, 170, 235),
-                       "CRITICAL": (50, 50, 220), "STALLED": (180, 60, 180),
-                       "CALIB": (170, 170, 170)}[states[k]]
+                col = STATE_BGR[states[k]]
                 if states[k] in ("WARNING", "CRITICAL", "STALLED"):
                     ov = vis.copy()
                     cv2.rectangle(ov, (x0, y0), (x1, y1), col, -1)
-                    vis = cv2.addWeighted(ov, 0.25, vis, 0.75, 0)
+                    vis = cv2.addWeighted(ov, 0.30, vis, 0.70, 0)
+                    _label(vis, states[k], (x0 + 4, y0 + 34), 0.45)
                 cv2.rectangle(vis, (x0, y0), (x1, y1), col, 1)
-                cv2.putText(vis, f"P={P[k]:.3f}", (x0 + 4, y0 + 16),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1)
+                # what the zone "sees": people, smoothed speed in m/s
+                spd = risk.V[k] if risk.V is not None else mean[k]
+                _label(vis, f"n={int(counts[k])} v={spd:.2f}", (x0 + 4, y0 + 16), 0.4)
             for (x, y) in pts:
                 cv2.circle(vis, (int(x), int(y)), 2, (0, 0, 0), -1)
-            cv2.putText(vis, f"t={t_s:5.1f}s   detected={len(pts)}", (10, H - 12),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (30, 30, 30), 2)
+            worst = max(states, key=RISK_ORDER.index)
+            cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR[worst], -1)
+            _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}",
+                   (10, H - 9), 0.55)
             writer.write(vis)
 
         f += 1

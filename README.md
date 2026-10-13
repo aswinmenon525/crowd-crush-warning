@@ -1,5 +1,8 @@
 # Risk-Aware Edge–Cloud Framework for Crowd Crush Early Warning
 
+> New here? Start with [`UNDERSTAND.md`](UNDERSTAND.md) — a plain-language
+> walk through how the system works and what changed.
+
 Course project, **BECE 355L Advanced Cloud Computing**, VIT Vellore.
 
 Most crowd monitoring systems alarm on a head count. That is a weak signal: an
@@ -103,6 +106,7 @@ src/
   make_test_video.py   synthetic crowd with known ground-truth events
   evaluate.py          paired event / no-event clips, scored -> accuracy
   separability.py      is there a signal at all? (AUC, before tuning)
+  compare_versions.py  original vs current pipeline, side by side, on any video
 tests/                 unit tests:  python -m pytest tests -q
 docs/
   ESP32_CAM_SETUP.md   camera node setup (hardware task)
