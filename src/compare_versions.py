@@ -5,6 +5,10 @@ video and put the results side by side.
     # your own footage (needs ultralytics + yolo11n.pt, like before)
     python src/compare_versions.py --source data/campus.mp4 --preset real
 
+    # a social-force crush clip (scale known: 60 px/m)
+    python src/compare_versions.py --source data/crush.mp4 --preset crush \\
+        --event-frame 450
+
     # a synthetic clip with a known event (gate closes at frame 300)
     python src/compare_versions.py --source data/test_crowd.mp4 \\
         --preset synthetic --event-frame 300
@@ -38,6 +42,9 @@ PRESETS = {
                   "--auto-scale 0.45", "--persist 10"),
     "real": ("--detector yolo --weights yolo11n.pt --imgsz 1280 --conf 0.15 "
              "--grid 4x3 --calib-frames 200 --auto-scale 0.45", ""),
+    # make_crush_video.py clips: overhead camera at a known 60 px/m
+    "crush": ("--detector blob --grid 6x4 --calib-frames 250 --px-per-m 60",
+              "--persist 10"),
 }
 
 ORDER = ["CALIB", "SAFE", "WARNING", "STALLED", "CRITICAL"]

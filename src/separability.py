@@ -30,6 +30,9 @@ COLS = ("count", "rho", "var_speed", "mean_speed")
 
 def load(path):
     rows = list(csv.DictReader(open(path)))
+    if rows and "density" in rows[0]:          # simulator ground truth
+        for r in rows:
+            r["rho"] = r["density"]
     F = max(int(r["frame"]) for r in rows) + 1
     Z = max(int(r["zone"]) for r in rows) + 1
     out = {c: np.zeros((F, Z)) for c in COLS}
@@ -48,8 +51,17 @@ def smooth(X, tau_s):
     return Y
 
 
-def score(A, col, a, b, start, calib, tau_s, min_people):
+def score(A, col, a, b, start, calib, tau_s, min_people, absolute=False):
     X = smooth(A[col], tau_s)
+    if absolute:
+        # plain peak in the window. Fair between a clip and its twin (same
+        # scene); used for ground truth, whose small zones are often empty
+        # during calibration so a ratio to "normal" is meaningless
+        if col == "mean_speed":
+            N = smooth(A["count"], tau_s)
+            v = np.where(N[a:b] >= min_people, X[a:b], np.inf)
+            return 1.0 / max(v.min(), 1e-3)          # slowest occupied zone
+        return X[a:b].max()
     if col == "mean_speed":
         N = smooth(A["count"], tau_s)
         ok = N[start:calib] >= min_people
@@ -66,7 +78,13 @@ def score(A, col, a, b, start, calib, tau_s, min_people):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("run_dir", help="an outputs/eval/<split>_<tag> folder")
+    ap.add_argument("run_dir", nargs="?", default=None,
+                    help="an outputs/eval/<split>_<tag> folder")
+    ap.add_argument("--truth", action="store_true",
+                    help="score the simulator's TRUE per-zone values "
+                         "(<data-dir>/<split>/*_truth.csv from "
+                         "make_crush_video.py) instead of a pipeline run: "
+                         "is the signal there at all, before any camera?")
     ap.add_argument("--split", default="dev")
     ap.add_argument("--data-dir", default="data/eval")
     ap.add_argument("--calib-frames", type=int, default=250)
@@ -76,12 +94,26 @@ def main():
     ap.add_argument("--tau", type=float, default=0.5,
                     help="smoothing time constant, seconds")
     ap.add_argument("--min-people", type=int, default=4)
+    ap.add_argument("--absolute", action="store_true",
+                    help="score by the plain peak value in the window instead "
+                         "of the ratio to each zone's calibration median "
+                         "(default with --truth)")
     args = ap.parse_args()
+    args.absolute = args.absolute or args.truth
 
     pairs = []
-    for p in sorted(glob.glob(os.path.join(args.run_dir, "pos_*.csv"))):
-        seed = os.path.basename(p)[4:-4]
-        neg = os.path.join(args.run_dir, f"neg_{seed}.csv")
+    if args.truth:
+        clip_dir = os.path.join(args.data_dir, args.split)
+        found = sorted(glob.glob(os.path.join(clip_dir, "pos_*_truth.csv")))
+        pos_neg = [(p, p.replace("pos_", "neg_")) for p in found]
+    elif args.run_dir:
+        found = sorted(glob.glob(os.path.join(args.run_dir, "pos_*.csv")))
+        pos_neg = [(p, os.path.join(args.run_dir, "neg_" + os.path.basename(p)[4:]))
+                   for p in found]
+    else:
+        raise SystemExit("give a run folder, or --truth")
+    for p, neg in pos_neg:
+        seed = os.path.basename(p)[4:8]
         meta = os.path.join(args.data_dir, args.split, f"pos_{seed}.json")
         if os.path.exists(neg):
             pairs.append((load(p), load(neg), json.load(open(meta))["event_frame"]))
@@ -93,7 +125,7 @@ def main():
           f"smoothing {args.tau} s")
     for col in ("pressure", "rho", "var_speed", "mean_speed"):
         kw = dict(start=args.start, calib=args.calib_frames, tau_s=args.tau,
-                  min_people=args.min_people)
+                  min_people=args.min_people, absolute=args.absolute)
         E = np.array([score(A, col, e, e + w, **kw) for A, _, e in pairs])
         C = np.array([score(B, col, e, e + w, **kw) for _, B, e in pairs])
         auc = np.mean(E[:, None] > C[None]) + 0.5 * np.mean(E[:, None] == C[None])

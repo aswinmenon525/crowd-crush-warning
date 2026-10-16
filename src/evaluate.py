@@ -62,6 +62,20 @@ FPS = 15                                   # make_test_video.py frame rate
 DEFAULT_PIPELINE = ("--detector blob --grid 6x4 --calib-frames 250 "
                     "--auto-scale 0.45")
 
+# Two simulators. "blob": make_test_video.py, people slow and stop but never
+# push. "crush": make_crush_video.py, social-force physics with pushing and
+# real body contact. The crush scene is a calibrated overhead camera at a
+# known 60 px/m showing heads, so it is given the scale instead of guessing
+# it from shoulder width.
+SIMS = {
+    "blob": dict(script="make_test_video.py", data_dir="data/eval",
+                 out_dir="outputs/eval", pipeline=DEFAULT_PIPELINE),
+    "crush": dict(script="make_crush_video.py", data_dir="data/eval_crush",
+                  out_dir="outputs/eval_crush",
+                  pipeline="--detector blob --grid 6x4 --calib-frames 250 "
+                           "--px-per-m 60"),
+}
+
 SPLIT_SEED0 = {"dev": 0, "test": 1000}
 LEVELS = {"any": {"WARNING", "STALLED", "CRITICAL"},
           "critical": {"CRITICAL"}}
@@ -88,7 +102,8 @@ def clip_plan(split, n, ev_lo, ev_hi, offset=0):
     return plan
 
 
-def make_clip(clip_dir, name, seed, event_frame, duration):
+def make_clip(clip_dir, name, seed, event_frame, duration,
+              script="make_test_video.py"):
     mp4 = os.path.join(clip_dir, name + ".mp4")
     meta = os.path.join(clip_dir, name + ".json")
     if os.path.exists(mp4) and os.path.exists(meta):
@@ -97,7 +112,7 @@ def make_clip(clip_dir, name, seed, event_frame, duration):
         if (m.get("event_frame") == event_frame and
                 m.get("n_frames") == int(round(FPS * duration))):
             return mp4, m                              # cached
-    cmd = [sys.executable, os.path.join(HERE, "make_test_video.py"),
+    cmd = [sys.executable, os.path.join(HERE, script),
            "--out", mp4, "--seed", str(seed), "--duration", str(duration)]
     cmd += ["--no-event"] if event_frame is None else \
            ["--event-frame", str(event_frame)]
@@ -230,14 +245,21 @@ def main():
     ap.add_argument("--deadline", type=float, default=10.0,
                     help="an alarm later than this after the event is a miss")
     ap.add_argument("--level", choices=list(LEVELS), default="any")
-    ap.add_argument("--pipeline", default=DEFAULT_PIPELINE,
-                    help="arguments passed to crowd_risk.py, as one string")
+    ap.add_argument("--sim", choices=list(SIMS), default="blob",
+                    help="which simulator makes the clips (see SIMS)")
+    ap.add_argument("--pipeline", default=None,
+                    help="arguments passed to crowd_risk.py, as one string; "
+                         "defaults depend on --sim")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
-    ap.add_argument("--data-dir", default="data/eval")
-    ap.add_argument("--out-dir", default="outputs/eval")
+    ap.add_argument("--data-dir", default=None)
+    ap.add_argument("--out-dir", default=None)
     ap.add_argument("--tag", default=None,
                     help="name for this run's results; defaults to a timestamp")
     args = ap.parse_args()
+    sim = SIMS[args.sim]
+    args.pipeline = args.pipeline or sim["pipeline"]
+    args.data_dir = args.data_dir or sim["data_dir"]
+    args.out_dir = args.out_dir or sim["out_dir"]
 
     pipeline_args = shlex.split(args.pipeline)
     if "--event-frame" in pipeline_args or "--source" in pipeline_args:
@@ -260,12 +282,14 @@ def main():
 
     def work(item):
         name, seed, ev = item
-        mp4, truth = make_clip(clip_dir, name, seed, ev, args.duration)
+        mp4, truth = make_clip(clip_dir, name, seed, ev, args.duration,
+                               sim["script"])
         log = os.path.join(run_dir, name + ".csv")
         run_pipeline(mp4, log, pipeline_args)
         return name, truth, frame_states(log)
 
-    print(f"[eval] {len(plan)} clips ({args.split}), {args.jobs} jobs")
+    print(f"[eval] {len(plan)} clips ({args.split}, {args.sim} simulator), "
+          f"{args.jobs} jobs")
     print(f"[eval] pipeline: {args.pipeline}")
     results = []
     with ThreadPoolExecutor(args.jobs) as ex:
@@ -303,7 +327,8 @@ def main():
             w.writerows(rows)
 
     with open(os.path.join(run_dir, "summary.json"), "w") as fj:
-        json.dump({"split": args.split, "clips_per_class": args.clips,
+        json.dump({"split": args.split, "sim": args.sim,
+                   "clips_per_class": args.clips,
                    "seed_offset": args.seed_offset,
                    "deadline_s": args.deadline,
                    "event_window_s": args.event_window,

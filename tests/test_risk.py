@@ -121,3 +121,45 @@ def test_half_empty_calibration_does_not_flag_normal_traffic():
                    np.full(Z, 1.3), np.full(Z, 8.0))
         assert set(est.states()) == {"SAFE"}
         t += 1 / 15
+
+
+def test_scale_only_homography_matches_single_scale():
+    """An overhead camera's homography is a pure scale: same zones, same
+    densities, same velocities as --px-per-m."""
+    from crowd_risk import parse_homography
+    Hm = parse_homography("0,0,0,0;960,0,16,0;960,540,16,9;0,540,0,9")
+    a = ZoneGrid(960, 540, 8, 4, 60.0)
+    b = ZoneGrid(960, 540, 8, 4, 60.0, homography=Hm)
+    pts = np.array([[10, 10], [500, 300], [955, 535], [130, 400]], np.float32)
+    assert (a.index(pts) == b.index(pts)).all()
+    assert np.allclose(b.area_m2, 2.0 * 2.25)
+    disp = np.array([[6.0, 0.0]] * 4)             # 6 px = 0.1 m
+    assert np.allclose(b.velocity(pts, disp, 0.1), [[1.0, 0.0]] * 4, atol=1e-6)
+
+
+def test_tilted_homography_measures_ground_speed():
+    """Far side of the floor squeezed to half width: one pixel there is two
+    pixels' worth of ground. The same 1 m/s walk must read 1 m/s near and far."""
+    from crowd_risk import parse_homography
+    Hm = parse_homography("240,0,0,0;720,0,16,0;960,540,16,9;0,540,0,9")
+    g = ZoneGrid(960, 540, 4, 3, 60.0, homography=Hm)
+    near = g.to_ground([[480, 530]])[0]
+    far = g.to_ground([[480, 10]])[0]
+    pts = np.array([[480, 530], [480, 10]], np.float64)
+    # where each point is after 1 m along x, mapped back into the image
+    import cv2
+    ahead = cv2.perspectiveTransform(np.array([[near + (1, 0)], [far + (1, 0)]]),
+                                     g.Hinv).reshape(-1, 2)
+    v = g.velocity(ahead, ahead - pts, 1.0)
+    assert np.allclose(v, [[1, 0], [1, 0]], atol=1e-3)
+    # the image also shows floor beyond the 16 x 9 m rectangle: its corners
+    # look out to x = -8 m and 24 m, a 32 / 16 m trapezoid of 216 m^2
+    assert np.isclose(np.sum(g.area_m2[np.isfinite(g.area_m2)]), (32 + 16) / 2 * 9, rtol=1e-3)
+
+
+def test_uneven_edges_put_small_zones_at_the_gate():
+    g = ZoneGrid(960, 540, 6, 4, 60.0, x_edges=np.array([0, 8, 10, 11, 12, 16.0]),
+                 y_edges=np.array([0, 4.5, 9.0]))
+    assert g.gx == 5 and g.gy == 2
+    assert np.allclose(g.area_m2.reshape(2, 5)[0], [36, 9, 4.5, 4.5, 18])
+    assert g.index(np.array([[10.5 * 60, 1.0]]))[0] == 2

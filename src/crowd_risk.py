@@ -104,31 +104,140 @@ class YoloDetector:
 # zone maths
 # ----------------------------------------------------------------------
 
+def parse_homography(spec):
+    """Four or more 'u,v,X,Y' points: image pixel (u, v) lies at ground
+    position (X, Y) metres. Given as 'u,v,X,Y;u,v,X,Y;...' or a JSON file
+    holding [[u, v, X, Y], ...]. Returns the 3x3 image->ground matrix."""
+    if spec.endswith(".json"):
+        with open(spec) as fh:
+            pts = np.array(json.load(fh), np.float64)
+    else:
+        pts = np.array([[float(x) for x in p.split(",")]
+                        for p in spec.split(";") if p.strip()], np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 4 or len(pts) < 4:
+        raise SystemExit("--homography needs at least four u,v,X,Y points")
+    Hm, _ = cv2.findHomography(pts[:, :2], pts[:, 2:], 0)
+    if Hm is None:
+        raise SystemExit("--homography: points are degenerate (three in a line?)")
+    return Hm
+
+
+def parse_edges(spec):
+    e = np.array([float(x) for x in spec.split(",")], np.float64)
+    if len(e) < 2 or np.any(np.diff(e) <= 0):
+        raise SystemExit(f"grid edges must increase: {spec}")
+    return e
+
+
 class ZoneGrid:
-    def __init__(self, w, h, gx, gy, px_per_m):
-        self.gx, self.gy = gx, gy
+    """Zones on the ground, and the mapping from image pixels to metres.
+
+    Two ways to map pixels to the ground, most accurate first:
+
+    HOMOGRAPHY (homography=H). A 3x3 matrix from four or more image points
+    with known ground coordinates (cv2.findHomography). Detections and
+    their motion are mapped to metres with cv2.perspectiveTransform, so a
+    person far from a tilted camera counts the same as one close to it.
+    Zones form a grid in METRES over the ground the camera sees, and each
+    zone's area is only the part of it inside the camera's view.
+
+    SINGLE SCALE (px_per_m, the fallback). Every pixel is assumed to cover
+    the same ground area. Right only for a camera looking straight down;
+    on a tilted view far zones are larger than assumed.
+
+    Zone edges are uniform (gx x gy) unless x_edges / y_edges (metres, from
+    the image's top-left in the single-scale case) are given, e.g. smaller
+    zones near a gate where a crush would form.
+    """
+
+    def __init__(self, w, h, gx, gy, px_per_m, homography=None,
+                 x_edges=None, y_edges=None):
+        self.w, self.h = w, h
         self.px_per_m = px_per_m
-        self.cw, self.ch = w / gx, h / gy
-        # ground area of one cell. px_per_m is a single scalar, which
-        # assumes a roughly overhead camera. For a tilted view you need a
-        # homography instead - see notes at the bottom.
-        self.cell_area_m2 = (self.cw / px_per_m) * (self.ch / px_per_m)
+        self.H = homography
+        corners = np.array([[0, 0], [w, 0], [w, h], [0, h]], np.float64)
+        if self.H is not None:
+            self.Hinv = np.linalg.inv(self.H)
+            self.footprint = self.to_ground(corners)
+            lo, hi = self.footprint.min(0), self.footprint.max(0)
+        else:
+            lo, hi = np.zeros(2), np.array([w, h]) / px_per_m
+        self.xe = x_edges if x_edges is not None else np.linspace(lo[0], hi[0], gx + 1)
+        self.ye = y_edges if y_edges is not None else np.linspace(lo[1], hi[1], gy + 1)
+        self.gx, self.gy = len(self.xe) - 1, len(self.ye) - 1
+        # the original pixel-grid path, kept exactly so earlier results
+        # reproduce bit for bit
+        self.uniform_px = (self.H is None and x_edges is None and y_edges is None)
+        self.cw, self.ch = w / self.gx, h / self.gy
+        dx, dy = np.diff(self.xe), np.diff(self.ye)
+        if self.H is None:
+            area = np.outer(dy, dx).ravel()
+        else:
+            area = np.zeros(self.n)
+            fp = self.footprint.astype(np.float32)
+            for iy in range(self.gy):
+                for ix in range(self.gx):
+                    cell = np.array([[self.xe[ix], self.ye[iy]], [self.xe[ix + 1], self.ye[iy]],
+                                     [self.xe[ix + 1], self.ye[iy + 1]], [self.xe[ix], self.ye[iy + 1]]],
+                                    np.float32)
+                    a, _ = cv2.intersectConvexConvex(fp, cell)
+                    area[iy * self.gx + ix] = a
+        # a zone the camera cannot see has no area; inf makes its density 0
+        self.area_m2 = np.where(area > 1e-6, area, np.inf)
+        self.cell_area_m2 = (self.area_m2 if not self.uniform_px else
+                             (self.cw / px_per_m) * (self.ch / px_per_m))
+
+    def describe(self):
+        a = self.area_m2[np.isfinite(self.area_m2)]
+        how = "homography" if self.H is not None else f"single scale {self.px_per_m:.1f} px/m"
+        return (f"{how}: ground {self.xe[0]:.1f}..{self.xe[-1]:.1f} x "
+                f"{self.ye[0]:.1f}..{self.ye[-1]:.1f} m, {self.gx}x{self.gy} zones of "
+                f"{a.min():.2f}-{a.max():.2f} m^2")
+
+    def to_ground(self, pts):
+        pts = np.asarray(pts, np.float64).reshape(-1, 2)
+        if self.H is None:
+            return pts / self.px_per_m
+        if len(pts) == 0:
+            return pts
+        return cv2.perspectiveTransform(pts.reshape(-1, 1, 2), self.H).reshape(-1, 2)
+
+    def velocity(self, pts, disp_px, dt):
+        """Ground velocity (m/s) of points that moved disp_px (full-res
+        pixels) over the last dt seconds and are now at pts."""
+        if self.H is None:
+            return disp_px / (self.px_per_m * dt)
+        return (self.to_ground(pts) - self.to_ground(pts - disp_px)) / dt
 
     def index(self, pts):
         if len(pts) == 0:
             return np.zeros((0,), int)
-        ix = np.clip((pts[:, 0] // self.cw).astype(int), 0, self.gx - 1)
-        iy = np.clip((pts[:, 1] // self.ch).astype(int), 0, self.gy - 1)
+        if self.uniform_px:
+            ix = np.clip((pts[:, 0] // self.cw).astype(int), 0, self.gx - 1)
+            iy = np.clip((pts[:, 1] // self.ch).astype(int), 0, self.gy - 1)
+        else:
+            g = self.to_ground(pts)
+            ix = np.clip(np.searchsorted(self.xe, g[:, 0], "right") - 1, 0, self.gx - 1)
+            iy = np.clip(np.searchsorted(self.ye, g[:, 1], "right") - 1, 0, self.gy - 1)
         return iy * self.gx + ix
 
     @property
     def n(self):
         return self.gx * self.gy
 
-    def bbox(self, k):
+    def polygon(self, k):
+        """The zone's outline in image pixels, for drawing."""
         iy, ix = divmod(k, self.gx)
-        return (int(ix * self.cw), int(iy * self.ch),
-                int((ix + 1) * self.cw), int((iy + 1) * self.ch))
+        if self.uniform_px:
+            x0, y0 = int(ix * self.cw), int(iy * self.ch)
+            x1, y1 = int((ix + 1) * self.cw), int((iy + 1) * self.ch)
+            return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.int32)
+        g = np.array([[self.xe[ix], self.ye[iy]], [self.xe[ix + 1], self.ye[iy]],
+                      [self.xe[ix + 1], self.ye[iy + 1]], [self.xe[ix], self.ye[iy + 1]]])
+        if self.H is None:
+            return np.round(g * self.px_per_m).astype(np.int32)
+        im = cv2.perspectiveTransform(g.reshape(-1, 1, 2), self.Hinv).reshape(-1, 2)
+        return np.round(np.clip(im, -10000, 10000)).astype(np.int32)
 
 
 def zone_stats(grid, pts, flow, dt, flow_scale, mode="detections",
@@ -158,7 +267,6 @@ def zone_stats(grid, pts, flow, dt, flow_scale, mode="detections",
     zi = grid.index(pts)
     counts = np.bincount(zi, minlength=n).astype(float)
     rho = counts / grid.cell_area_m2
-    to_mps = 1.0 / (flow_scale * grid.px_per_m * dt)
 
     fh, fw = flow.shape[:2]
     mean = np.zeros(n)
@@ -180,11 +288,18 @@ def zone_stats(grid, pts, flow, dt, flow_scale, mode="detections",
             # map image coords -> flow-field coords (flow is downscaled)
             fx = np.clip((pts[:, 0] * fw / (grid.cw * grid.gx)).astype(int), 0, fw - 1)
             fy = np.clip((pts[:, 1] * fh / (grid.ch * grid.gy)).astype(int), 0, fh - 1)
-            v = flow[fy, fx] * to_mps             # one velocity per person, m/s
+            # flow is in downscaled pixels; one velocity per person, m/s
+            if grid.H is None:      # original arithmetic, bit for bit
+                v = flow[fy, fx] * (1.0 / (flow_scale * grid.px_per_m * dt))
+            else:
+                v = grid.velocity(pts, flow[fy, fx] / flow_scale, dt)
             mean, vv = moments(zi, v, counts)
             ok = counts >= min_samples   # variance of 1-2 people is meaningless
             var = np.where(ok, vv, 0.0)
     else:
+        if not grid.uniform_px:
+            raise SystemExit("--flow-at pixels needs the plain pixel grid")
+        to_mps = 1.0 / (flow_scale * grid.px_per_m * dt)
         ys, xs = np.mgrid[0:fh, 0:fw]
         sx, sy = fw / grid.gx, fh / grid.gy
         idx = (np.clip((ys // sy).astype(int), 0, grid.gy - 1) * grid.gx +
@@ -295,6 +410,14 @@ class RiskEstimator:
         self.base_speed = np.where(enough, vb,
                                    np.nanmedian(vb) if dev else 1.0)
         self.calibrated = True
+        if not dev:
+            # Seen with 1.5 m^2 zones at 0.6 people/m^2: nothing to learn
+            # from, so the defaults above switch the pressure alarm off and
+            # make the slowdown rule a fixed 0.7 m/s. Say so loudly.
+            print("[calib] WARNING: no zone held enough people to calibrate. "
+                  "The pressure alarm is effectively off and the slowdown "
+                  "rule uses 1.0 m/s as normal speed. Use larger zones, a "
+                  "longer --calib-frames, or a lower --min-people.")
 
     def states(self):
         dt, tol = self.dt, 1e-6
@@ -353,6 +476,17 @@ def main():
                          "20 px get missed, so an overhead view of a wide "
                          "frame needs 1280 or 1536, not the 640 default.")
     ap.add_argument("--grid", default="6x4", help="columns x rows")
+    ap.add_argument("--grid-x", default=None, metavar="EDGES_M",
+                    help="zone edges across the view in metres, e.g. "
+                         "'0,4,8,9,10,11,12,16' for narrow zones at a gate "
+                         "near 11 m. Overrides the column count of --grid.")
+    ap.add_argument("--grid-y", default=None, metavar="EDGES_M",
+                    help="zone edges down the view in metres; overrides rows")
+    ap.add_argument("--homography", default=None, metavar="POINTS",
+                    help="perspective correction: 'u,v,X,Y;...' with four or "
+                         "more image points (u,v px) of known ground position "
+                         "(X,Y m), or a .json list of them. Zones are then a "
+                         "grid in metres; --px-per-m / --auto-scale are ignored.")
     ap.add_argument("--px-per-m", type=float, default=40.0,
                     help="pixels per metre on the ground. CALIBRATE THIS, or "
                          "use --auto-scale when working from footage you did "
@@ -462,7 +596,14 @@ def main():
               " for timing. Velocities use the measured time between frames.")
     W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    grid = ZoneGrid(W, H, gx, gy, args.px_per_m)
+    Hg = parse_homography(args.homography) if args.homography else None
+    xe = parse_edges(args.grid_x) if args.grid_x else None
+    ye = parse_edges(args.grid_y) if args.grid_y else None
+    if Hg is not None and args.auto_scale:
+        print("[geom] --homography given: ignoring --auto-scale")
+        args.auto_scale = None
+    grid = ZoneGrid(W, H, gx, gy, args.px_per_m, Hg, xe, ye)
+    print(f"[geom] {grid.describe()}")
 
     detect = detect_blob if args.detector == "blob" else \
         YoloDetector(args.weights, args.conf, args.classes, args.imgsz)
@@ -588,13 +729,9 @@ def main():
             est = med_w / args.auto_scale
             print(f"[scale] median person width {med_w:.1f} px / "
                   f"{args.auto_scale} m  ->  {est:.1f} px per metre")
-            grid = ZoneGrid(W, H, gx, gy, est)
+            grid = ZoneGrid(W, H, gx, gy, est, None, xe, ye)
             print(f"[geom]  frame {W}x{H} px  ->  {W/est:.1f} x {H/est:.1f} m"
-                  f"   |  one zone = {grid.cw/est:.2f} x {grid.ch/est:.2f} m"
-                  f" = {grid.cell_area_m2:.1f} m^2")
-            print(f"[check] rho = count / {grid.cell_area_m2:.1f}   "
-                  f"(so 6 people in a zone -> rho = "
-                  f"{6/grid.cell_area_m2:.3f})")
+                  f"   |  {grid.describe()}")
             # smoothed values so far are in the old units: start again
             risk.reset_smoothing()
             P = risk.update(t_now, rho, var, mean, counts)
@@ -662,14 +799,15 @@ def main():
         if writer is not None:
             vis = frame.copy()
             for k in range(grid.n):
-                x0, y0, x1, y1 = grid.bbox(k)
+                poly = grid.polygon(k)
+                x0, y0 = int(poly[:, 0].min()), int(poly[:, 1].min())
                 col = STATE_BGR[states[k]]
                 if states[k] in ("WARNING", "CRITICAL", "STALLED"):
                     ov = vis.copy()
-                    cv2.rectangle(ov, (x0, y0), (x1, y1), col, -1)
+                    cv2.fillPoly(ov, [poly], col)
                     vis = cv2.addWeighted(ov, 0.30, vis, 0.70, 0)
                     _label(vis, states[k], (x0 + 4, y0 + 34), 0.45)
-                cv2.rectangle(vis, (x0, y0), (x1, y1), col, 1)
+                cv2.polylines(vis, [poly], True, col, 1)
                 # what the zone "sees": people, smoothed speed in m/s
                 spd = risk.V[k] if risk.V is not None else mean[k]
                 _label(vis, f"n={int(counts[k])} v={spd:.2f}", (x0 + 4, y0 + 16), 0.4)
@@ -735,12 +873,11 @@ if __name__ == "__main__":
 #    tune one on head boxes, before you quote any density number.
 #
 # 2. px_per_m IS A LIE FOR A TILTED CAMERA. One scalar only works for a
-#    roughly overhead view. For a normal CCTV angle, mark four points with
-#    known ground coordinates, build a homography with
-#    cv2.findHomography, map detection centres with
-#    cv2.perspectiveTransform, and build the grid in metres instead of
-#    pixels. Until you do that, your rho is in 'people per pixel-area'
-#    and only comparable within one camera.
+#    roughly overhead view. For a normal CCTV angle use --homography:
+#    mark four points with known ground coordinates (floor tiles, a
+#    measured doorway) and the zones become a grid in metres. Without it,
+#    rho is in 'people per pixel-area' and only comparable within one
+#    camera.
 #
 # 3. THRESHOLDS. Each zone's normal pressure and speed are learned from
 #    the first --calib-frames of ordinary traffic. That is deliberate: a
