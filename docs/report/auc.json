@@ -1,0 +1,18 @@
+{
+ "pressure": {
+  "baseline80": 0.52,
+  "2d_final": 0.94
+ },
+ "rho": {
+  "baseline80": 0.46,
+  "2d_final": 0.59
+ },
+ "var_speed": {
+  "baseline80": 0.51,
+  "2d_final": 0.86
+ },
+ "slowdown": {
+  "baseline80": 1.0,
+  "2d_final": 0.97
+ }
+}

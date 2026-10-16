@@ -117,7 +117,7 @@ On the Pi:
 python src/make_test_video.py
 mv test_crowd.mp4 data/
 python src/crowd_risk.py --source data/test_crowd.mp4 --detector blob \
-    --grid 6x4 --calib-frames 250 --persist 10 --auto-scale 0.45 --aws-iot
+    --grid 6x4 --calib-frames 250 --auto-scale 0.45 --aws-iot
 ```
 
 **Working** looks like:

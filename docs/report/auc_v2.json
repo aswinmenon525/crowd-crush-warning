@@ -1,0 +1,20 @@
+{
+ "old_measured": {
+  "pressure": 0.94,
+  "rho": 0.59,
+  "var_speed": 0.86,
+  "slowdown": 0.97
+ },
+ "new_truth": {
+  "pressure": 1.0,
+  "rho": 1.0,
+  "var_speed": 1.0,
+  "slowdown": 1.0
+ },
+ "new_measured": {
+  "pressure": 0.96,
+  "rho": 1.0,
+  "var_speed": 0.88,
+  "slowdown": 1.0
+ }
+}

@@ -75,6 +75,45 @@ auto-numbered run logs, GitHub repo with the team onboarded.
 
 False alarms before the event: **0**
 
+**Superseded (13 Oct 2026).** The single-video numbers above do not
+reproduce, and one video is not a result. `src/evaluate.py` scores paired
+event / no-event clips; see `docs/ROADMAP.md` for definitions and history.
+
+| Version | Dev clips | Accuracy | FA/h | Median / P95 warning |
+|---|---|---|---|---|
+| original logic | 40 | 37.5 % | 291 | 1.7 / 7.7 s |
+| after Task 2 | 80 | **97.5 %** (CI 91–99) | 1.7 | 4.0 / 6.3 s |
+
+Task 2 changed: blob detector counts merged blobs; velocity over 1/3 s in
+m/s as a vector; `RiskEstimator` (log-space per-zone pressure z, slowdown
+indicator, times in seconds, baselines only from frames with >= 4 people).
+Ablation: slowdown alone 96.2 %, pressure alone 53.8 % (catches 3 of 40
+events). The synthetic crowd never pushes, so it cannot test pressure fairly;
+Task 3 adds that. Do not claim pressure is the better alarm until then.
+
+**Version 2 (16 Oct 2026).** Full write-up: `docs/Improvement_Report_v2.pdf`.
+
+| Result | Value |
+|---|---|
+| **Held-out, old simulator, run once** (seeds 1000–1039, 80 clips) | **96.2 %** (CI 90–99), FA 6.5/h, median 4.0 s — the number to quote (`docs/results_heldout.md`) |
+| Physics simulator dev, full system (any alarm / CRITICAL only) | 72.5 % / 93.8 % |
+| Physics simulator held-out, run once (any / CRITICAL) | 82.5 % / 98.8 % |
+| Physics simulator dev, slowdown only / pressure only | 100 % / 70.0 % (pressure catches 80 % of events, was 7.5 %) |
+| Tilted camera, single scale vs homography (dev) | 56.2 % → 77.5 % |
+| Zone size on physics sim: 6x4 / 12x8 / gate strips | 72.5 % / 100 % (no zone could calibrate) / 28.7 % |
+| Regression: old simulator dev after all changes | 97.5 %, all 80 logs byte-identical |
+
+Physics simulator: `src/make_crush_video.py`, social force (Helbing 1995/2000)
+with pushing (impatience), r = 0.20-0.25 m (0.25-0.35 cannot reach 4 /m^2
+without overlap), inflow 7 /s, v_max 2.0 m/s. Validated on all 160 clips:
+peak density 6-7 /m^2 (1 m^2) and 4.0-5.25 (2x2 m), zero contact force
+before the event, max compression 5.5 cm.
+
+Finding: when people push, pressure warns first (median 2.4 s vs 5.0 s for
+slowdown) but false-alarms on harmless jostling at gate posts (specificity
+60 %). Not tuned away. Pooled-spread thresholds assume all zones fluctuate
+alike: zones must be similar in floor area and hold several people when calm.
+
 **Real footage** (overhead concourse, 341 frames, 1280x720):
 - Scale: median person 35.9 px / 0.45 m = **79.9 px/m**
 - Frame covers **16.0 x 9.0 m**; one zone = **12.0 m^2**
@@ -118,17 +157,18 @@ crush, earlier than the pressure rise at ~10 min.
 - **Not head detection.** Using stock `yolo11n.pt`, COCO class 0 = person,
   whole-body boxes. The block diagram says "YOLO Head Detection" — that is
   the plan, not what runs. Head detection is needed only above ~4 people/m^2.
-- **No perspective correction.** `--px-per-m` / `--auto-scale` is a single
-  scalar. Far zones cover more ground than the uniform grid assumes. Needs a
-  homography from four known ground points.
+- **Perspective correction exists but is tested on synthetic tilt only.**
+  `--homography` (four image points with known floor positions) builds zones
+  in metres; the single-scalar `--px-per-m` / `--auto-scale` path is the
+  fallback. Real lenses add distortion the homography does not model.
 - **`--auto-scale` assumes 0.45 m shoulder width.**
 - **Pixels-per-person threshold is not measured.** Two data points only:
   ~18 px → 30%, ~36 px → near-complete. The threshold is somewhere between.
   A resolution sweep (480/640/800/960/1120/1280) would establish it.
 - **No manual ground-truth count recorded yet.** The "~55" is an estimate.
-- **No accuracy claimed.** What exists: detection rate vs manual count, zero
-  false alarms on ordinary footage, 1.1 s detection latency on synthetic
-  ground truth.
+- **Accuracy is synthetic only.** 96.2 % held-out on the simple simulator;
+  72.5 % (any alarm) / 93.8 % (CRITICAL) on the physics simulator. Nothing is
+  claimed for real crowds.
 
 ---
 
@@ -137,7 +177,7 @@ crush, earlier than the pressure rise at ~10 min.
 ```bash
 # synthetic test
 python src/crowd_risk.py --source data/test_crowd.mp4 --detector blob \
-    --grid 6x4 --calib-frames 250 --persist 10 --auto-scale 0.45 \
+    --grid 6x4 --calib-frames 250 --auto-scale 0.45 \
     --event-frame 300 --annotate outputs/annotated.mp4
 
 # real video
@@ -155,6 +195,23 @@ python src/crowd_risk.py --source http://<CAM-IP>:81/stream --detector yolo \
 
 # with AWS IoT Core (Thing crowd-edge-01, topic crowd/CAM01/data, certs in /home/pi/aws-iot/)
 ... --aws-iot
+
+# evaluation: paired event / no-event clips (dev seeds 0-39; test 1000+ run ONCE)
+python src/evaluate.py --split dev --clips 40 --tag mytag             # simple simulator
+python src/evaluate.py --sim crush --split dev --clips 40 --tag mytag # physics simulator
+
+# physics simulator, its validation, and the signal check
+python src/make_crush_video.py --out data/crush.mp4 --seed 3 --event-frame 450
+python src/validate_crush_sim.py --pair data/eval_crush/dev/pos_0000 --clips data/eval_crush/dev
+python src/separability.py outputs/eval_crush/dev_full --data-dir data/eval_crush
+python src/separability.py --truth --data-dir data/eval_crush --min-people 2
+
+# perspective correction and zones in metres
+... --homography "u,v,X,Y;u,v,X,Y;u,v,X,Y;u,v,X,Y" --grid-x 0,4,8,16 --grid-y 0,4.5,9
+
+# report
+python docs/report/figs.py baseline80 && python docs/report/build_report.py
+python docs/report/build_report.py --part2 && python docs/report/combine.py   # Stage 1 + Stage 2 in one PDF
 ```
 
 Every run writes `runs_csv/run_00N.csv` plus `run_00N_settings.txt` holding
@@ -173,13 +230,19 @@ Zone numbering is left-to-right then top-to-bottom. For a 4x3 grid:
 
 ## Remaining work, in priority order
 
+Accuracy work is now tracked task by task in `docs/ROADMAP.md`
+(target: >= 85 % clip accuracy on the held-out test seeds).
+
+Done in v2: held-out test (96.2 %), physics simulator, homography, zone-size
+study. Scheduler and Pi benchmark are handled separately.
+
 1. **AWS IoT Core** — replace the local broker. This is the graded cloud part.
 2. **Packet-loss experiment** — the key result. Run the same video with the
    broker reachable, then throttled to 20% and 50% loss. Show the alert
    output is identical and only the forecast disappears. No reviewed system
    reports this.
 3. Resolution sweep to establish the pixels-per-person threshold
-4. Homography calibration
+4. ~~Homography calibration~~ — done (`--homography`); measure four floor points on site
 5. CNN-LSTM risk forecaster (training data already in the CSVs)
 6. Head-detection model
 7. Operator dashboard
