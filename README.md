@@ -63,14 +63,23 @@ event clip matched with a no-event twin from the same seed:
 python src/evaluate.py --split dev --clips 40 --tag mytest
 ```
 
-| Version (80 dev clips) | Accuracy | False alarms / h | Median warning |
-|---|---|---|---|
-| original logic | 37.5 % (40 clips) | 291 | 1.7 s |
-| current | **97.5 %** (CI 91–99) | 1.7 | 4.0 s |
+| Version | Clips | Accuracy | False alarms / h | Median warning |
+|---|---|---|---|---|
+| original logic, dev | 80 | 36.2 % | 254 | 2.7 s |
+| current, dev (tuned on) | 80 | 97.5 % (CI 91–99) | 1.7 | 4.0 s |
+| **current, held-out, run once** | 80 | **96.2 %** (CI 90–99) | 6.5 | 4.0 s |
+| current, physics simulator (pushing), dev | 80 | 72.5 % (CRITICAL only: 93.8 %) | 98 | 2.4 s |
 
-These are development-split numbers, synthetic scenes, settings tuned on
-part of them. What accuracy means here, what changed and why, and what
-remains before a number can be reported, is in `docs/ROADMAP.md`.
+All synthetic. On the physics simulator, where people push, crowd pressure
+becomes the earliest warning but also false-alarms on harmless jostling at
+the gate. Details: `docs/results_heldout.md`, `docs/ROADMAP.md` and the
+illustrated report `docs/Improvement_Report_v2.pdf`.
+
+```bash
+# physics-based crush simulator (social force) and its own validation
+python src/make_crush_video.py --out data/crush.mp4 --seed 3 --event-frame 450
+python src/evaluate.py --sim crush --split dev --clips 40 --tag mytest
+```
 
 ### On real video
 
@@ -104,6 +113,9 @@ src/
   crowd_risk.py        detection + optical flow + per-zone pressure + MQTT
   aws_iot.py           AWS IoT Core publisher (--aws-iot)
   make_test_video.py   synthetic crowd with known ground-truth events
+  make_crush_video.py  social-force crowd with pushing and body contact
+  validate_crush_sim.py checks the simulator against its own ground truth
+  make_tilted_view.py  tilted-camera copy of a clip, to test --homography
   evaluate.py          paired event / no-event clips, scored -> accuracy
   separability.py      is there a signal at all? (AUC, before tuning)
   compare_versions.py  original vs current pipeline, side by side, on any video
@@ -113,6 +125,9 @@ docs/
   AWS_IOT_SETUP.md     AWS IoT Core setup + first test (cloud task)
   PROGRESS_NOTE.md     what has been done, for the report
   ROADMAP.md           what accuracy means, and the tasks to raise it
+  results_heldout.md   the held-out number, run once
+  Improvement_Report_v2.pdf   illustrated report: logic, numbers, equations
+  report/              scripts that build the report
 data/                  input videos (gitignored)
 outputs/               annotated videos (gitignored)
 runs_csv/              auto-numbered per-run logs (gitignored)
@@ -157,8 +172,8 @@ the network is loaded by the crowd itself.
 ## Known limitations
 
 - `--px-per-m` / `--auto-scale` is a single scalar and does not correct for
-  perspective. A tilted view needs a homography from four known ground points.
-  Until then density is comparable within one camera only.
+  perspective. For a tilted camera use `--homography` with four floor points
+  measured on site (tested on synthetic tilt only).
 - `--auto-scale` assumes 0.45 m shoulder width.
 - Stock COCO YOLO detects whole bodies, which are occluded above roughly
   4 people/m². A head-detection model is needed for genuinely packed crowds.
@@ -181,7 +196,10 @@ the network is loaded by the crowd itself.
 - [x] MQTT publishing to a local broker
 - [ ] **ESP32-CAM live stream** ← camera task
 - [ ] AWS IoT Core instead of the local broker
-- [ ] Homography calibration
+- [x] Homography calibration (`--homography`)
+- [x] Evaluation harness, held-out test run once (96.2 %)
+- [x] Physics-based crush simulator (social force) with validation
+- [x] Zone-size study (finer and non-uniform grids)
 - [ ] CNN-LSTM risk forecaster
 - [ ] Operator dashboard
 - [ ] **Evaluation under injected packet loss** ← the key experiment

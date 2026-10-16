@@ -269,6 +269,61 @@ Not part of the accuracy number, but it is the graded cloud part.
 
 ---
 
+## Version 2 — held-out test, physics simulator, geometry (16 Oct 2026)
+
+Full write-up with figures and every equation: `docs/Improvement_Report_v2.pdf`.
+
+**Held-out test, run once** (`docs/results_heldout.md`). Settings frozen at
+`82bee63`, seeds 1000–1039, 80 clips: **96.2 %** (CI 90–99), sensitivity
+95 %, specificity 97.5 %, 6.5 false alarms/h, median / P95 delay 4.0 / 7.7 s.
+This is the number to quote; dev 97.5 % is optimistic by 1.3 points.
+
+**Task 3.1–3.4 done differently: a new simulator.** Instead of patching
+`make_test_video.py`, `src/make_crush_video.py` is a social-force simulator
+(Helbing & Molnár 1995; Helbing, Farkas & Vicsek 2000) with pushing
+(impatience), body compression and sliding friction. Radius 0.20–0.25 m,
+because non-overlapping disks of 0.25–0.35 m cannot pack to 4 /m². Inflow
+7 /s and v_max 2.0 m/s were chosen from the validation criteria alone,
+before the pipeline saw a clip. `src/validate_crush_sim.py` checks every
+clip: 160/160 reach 6–7 /m² (densest 1 m²), zero contact force before the
+event, at most 5.5 cm compression. Heads are rendered separately, so the
+detector counts within 1–2 of the truth.
+
+**Does pressure work when people push?** Same frozen settings, 80 dev clips:
+
+| Signal | Old simulator | New simulator |
+|---|---|---|
+| Pressure AUC (measured) | 0.94 | 0.96 |
+| Pressure-only accuracy | 53.8 % | 70.0 % |
+| Pressure-only events caught | 7.5 % | **80.0 %** |
+| Slowdown-only accuracy | 96.2 % | 100 % |
+| Full system accuracy | 97.5 % | **72.5 %** |
+
+Pressure becomes the first signal to fire (32 of 40 event clips; median 2.4 s
+vs 5.0 s for slowdown) but also fires on calm twins next to the gate post,
+where people jostle without touching. Full system CRITICAL-only: 93.8 %.
+Held-out on the new simulator, run once: 82.5 % any alarm, 98.8 % CRITICAL.
+Ground truth shows every signal separates perfectly (AUC 1.00), so the
+remaining gap is in the decision rule, not the physics. Not tuned away.
+
+**Perspective (`--homography`).** Tilted-camera copies of the 80 dev clips
+(`src/make_tilted_view.py`). Calm speed far / near: single scale 0.94 / 1.48
+m/s, homography 1.24 / 1.23 m/s (truth ~1.23). Accuracy 56.2 % → 77.5 %.
+
+**Zone size.** 12 × 8 (1.5 m²): 100 %, but no zone could calibrate, so pressure
+was effectively off and slowdown fell back to a fixed rule; median delay
+7.7 s vs 2.4 s. Non-uniform gate strips (1–9 m²): 28.7 %, all first false
+alarms in small 2.25 m² zones. Lesson: the pooled spread s assumes zones
+fluctuate alike; zones must be similar in floor area and hold several people
+when calm. `RiskEstimator.calibrate` now warns when no zone can calibrate.
+
+**Regression.** After all v2 code changes the old simulator's 80 dev clips
+score 97.5 % and all 80 per-zone logs are byte-identical to before.
+
+**Next, on dev first:** stop pressure false alarms at gate posts (require
+density above normal with pressure; longer calibration; pressure counts as
+CRITICAL only when slowdown agrees); estimate the spread per zone size.
+
 ## Results log (dev split, deadline 10 s)
 
 Add a row every time you run the harness for a change you keep.
@@ -294,3 +349,19 @@ than to the bottleneck; Task 2 targets exactly that.
 2a and 2b look worse than the baseline because the old thresholds were
 built for the old (noisy) numbers; their effect shows in the AUC table, and
 becomes accuracy only once the decision logic is fixed in 2c.
+
+### Version 2 rows
+
+| Tag | Clips | Accuracy | Sens. | Spec. | FA/h | Lat. med / P95 |
+|---|---|---|---|---|---|---|
+| **heldout** (old sim, test seeds, run once) | 80 | **96.2 %** (CI 90–99) | 95 % | 97.5 % | 6.5 | 4.0 / 7.7 s |
+| regress_task5 (old sim, after v2 code) | 80 | 97.5 % | 97.5 % | 97.5 % | 1.7 | 4.0 / 6.3 s |
+| crush full (6×4) | 80 | 72.5 % | 85 % | 60 % | 98 | 2.4 / 3.5 s |
+| crush full, CRITICAL only | 80 | 93.8 % | 95 % | 92.5 % | 13 | 2.9 / 7.3 s |
+| crush slowdown only | 80 | 100 % | 100 % | 100 % | 0 | 5.0 / 5.6 s |
+| crush pressure only | 80 | 70.0 % | 80 % | 60 % | 98 | 2.4 / 2.9 s |
+| crush 12×8 grid | 80 | 100 % | 100 % | 100 % | 0 | 7.7 / 9.3 s |
+| crush gate strips | 80 | 28.7 % | 37.5 % | 20 % | 274 | 4.4 / 7.9 s |
+| crush tilted, single scale | 80 | 56.2 % | 72.5 % | 40 % | 90 | 4.4 / 5.6 s |
+| crush tilted, homography | 80 | 77.5 % | 82.5 % | 72.5 % | 45 | 3.1 / 5.2 s |
+| **crush heldout** (run once) | 80 | 82.5 % (CI 73–89) | 87.5 % | 77.5 % | 65 | 2.5 / 4.2 s |

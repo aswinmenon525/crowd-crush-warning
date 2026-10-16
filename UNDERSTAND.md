@@ -323,3 +323,64 @@ experiment that demonstrates this is still to do.)
 | `tests/test_risk.py` | unit tests: `python -m pytest tests -q` |
 | `docs/ROADMAP.md` | the detailed log of every step and number |
 | `docs/Improvement_Report.pdf` | the illustrated report for the teacher |
+| `src/make_crush_video.py` | social-force simulator with pushing (v2) |
+| `src/validate_crush_sim.py` | checks the simulator against its own ground truth |
+| `src/make_tilted_view.py` | tilted-camera copy of a clip, to test `--homography` |
+| `docs/results_heldout.md` | the held-out number, run once |
+| `docs/Improvement_Report_v2.pdf` | version 2 of the report, with every equation |
+
+---
+
+## 11. Version 2, in plain words
+
+### The held-out number (the one to quote)
+
+We ran 80 clips the system had **never seen** (seeds 1000–1039), **once**,
+with every setting frozen: **96.2 %** (likely range 90–99 %). That is 1.3
+points below the 97.5 % on the clips we tuned with, which is the normal
+"tuned numbers are a bit optimistic" gap. Details: `docs/results_heldout.md`.
+
+### A simulator where people really push
+
+- **Symptom.** Pressure caught only 7.5 % of events.
+- **Cause.** In the old simulator people stop and stand on top of each
+  other. Nobody pushes, so there is no turbulence for pressure to measure.
+- **Fix.** `src/make_crush_video.py` uses the **social-force model**: each
+  person is a body pulled towards the exit, kept apart from strangers, and
+  — when touching — pushed back (compression) and shoved sideways
+  (friction). People who are stuck push harder ("impatience").
+- **A physics surprise.** Bodies that cannot overlap can only pack to
+  0.907 / (π r²) per m². With the textbook radius 0.3 m that is 3.2 /m², so
+  a crush (4–6 /m²) is impossible. We use 0.20–0.25 m (shoulders 40–50 cm).
+- **Evidence.** All 160 clips reach 6–7 /m² in the densest square metre,
+  with zero contact before the gate narrows and at most 5.5 cm of body
+  compression (`outputs/sim_validation.png`).
+
+### So, does pressure work when people push?
+
+| | Old simulator | New simulator |
+|---|---|---|
+| Pressure alone catches | 7.5 % of events | **80 %** of events |
+| Fastest warning | slowdown | **pressure** (2.4 s vs 5.0 s) |
+| Full system accuracy | 97.5 % | **72.5 %** |
+
+**Yes, but.** Pressure becomes the earliest warning, as Helbing found. It
+also fires on calm clips where people squeeze past the gate post without
+touching — pressure alone cannot tell *jostling* from *crushing*. We did
+not tune that away; it is the next thing to fix (on dev clips first).
+
+### Perspective correction (homography)
+
+A tilted camera makes far people look small and slow. With one
+"pixels per metre" number, calm walkers read 0.94 m/s far away and 1.48 m/s
+close up. With `--homography` (four floor points measured on site) both
+read about 1.24 m/s, and accuracy on tilted clips rises from 56 % to 78 %.
+
+### Smaller zones
+
+Smaller zones did **not** make warnings faster. 1.5 m² zones were too
+empty to learn "normal" from (the code now warns when that happens), and
+mixing small and large zones caused false alarms, because small zones
+naturally fluctuate more. Rule of thumb: every zone should hold several
+people even when the crowd is calm.
+
