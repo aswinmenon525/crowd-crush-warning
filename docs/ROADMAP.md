@@ -287,6 +287,7 @@ than to the bottleneck; Task 2 targets exactly that.
 | 2b_velocity | flow over ⅓ s, m/s, vector variance | 12.5 % | 25 % | 0 % | 375 | 1.4 / 3.0 s | 0 |
 | 2c_decision | RiskEstimator (seeds 0–19, tuned on) | 100 % (CI 91–100) | 100 % | 100 % | 0 | 4.0 / 6.4 s | 0 |
 | 2c on seeds 20–39 | first look at unseen seeds | 90.0 % (CI 77–96) | 90 % | 90 % | 23 | 3.8 / 6.2 s | 0 |
+| baseline80 | original code on the same 80 clips as 2d_final | 36.2 % (CI 27–47) | 57.5 % | 15 % | 254 | 2.7 / 8.5 s | 7 |
 | **2d_final** | baselines from occupied frames; **80 clips, seeds 0–39** | **97.5 %** (CI 91–99) | 97.5 % | 97.5 % | 1.7 | 4.0 / 6.3 s | 0 |
 | 2d, CRITICAL only | same run | 85.0 % (CI 76–91) | 70 % | 100 % | 0 | 6.2 / 9.8 s | 0 |
 

@@ -322,3 +322,4 @@ experiment that demonstrates this is still to do.)
 | `src/compare_versions.py` | before vs after on any video |
 | `tests/test_risk.py` | unit tests: `python -m pytest tests -q` |
 | `docs/ROADMAP.md` | the detailed log of every step and number |
+| `docs/Improvement_Report.pdf` | the illustrated report for the teacher |
