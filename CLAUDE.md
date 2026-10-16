@@ -211,6 +211,7 @@ python src/separability.py --truth --data-dir data/eval_crush --min-people 2
 
 # report
 python docs/report/figs.py baseline80 && python docs/report/build_report.py
+python docs/report/build_report.py --part2 && python docs/report/combine.py   # Stage 1 + Stage 2 in one PDF
 ```
 
 Every run writes `runs_csv/run_00N.csv` plus `run_00N_settings.txt` holding

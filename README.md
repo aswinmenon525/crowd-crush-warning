@@ -126,7 +126,8 @@ docs/
   PROGRESS_NOTE.md     what has been done, for the report
   ROADMAP.md           what accuracy means, and the tasks to raise it
   results_heldout.md   the held-out number, run once
-  Improvement_Report_v2.pdf   illustrated report: logic, numbers, equations
+  Improvement_Report_Combined.pdf   Stage 1 report (unchanged) + Stage 2, 32 pages
+  Improvement_Report_v2.pdf   the same material as one integrated 30-page edition
   report/              scripts that build the report
 data/                  input videos (gitignored)
 outputs/               annotated videos (gitignored)

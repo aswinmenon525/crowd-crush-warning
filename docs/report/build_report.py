@@ -14,8 +14,14 @@ S = os.path.dirname(os.path.abspath(__file__))
 FIG = os.path.join(S, "figs")
 EV = "outputs/eval"
 EC = "outputs/eval_crush"
-OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/Improvement_Report_v2.pdf"
-BEFORE_TAG = sys.argv[2] if len(sys.argv) > 2 else "baseline80"
+# --part2: build only what Stage 2 added, numbered to follow the 16-page
+# Stage 1 report (docs/Improvement_Report.pdf); combine.py joins the two.
+PART2 = "--part2" in sys.argv
+ARGS = [a for a in sys.argv[1:] if a != "--part2"]
+OUT = ARGS[0] if ARGS else ("docs/report/part2.pdf" if PART2 else "docs/Improvement_Report_v2.pdf")
+BEFORE_TAG = ARGS[1] if len(ARGS) > 1 else "baseline80"
+PAGE_OFFSET = 16 if PART2 else 0
+SEC_IMPROVE, SEC_LIMITS = ("17", "18") if PART2 else ("11", "12")
 
 pdfmetrics.registerFont(TTFont("DV", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
 pdfmetrics.registerFont(TTFont("DVB", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
@@ -127,12 +133,13 @@ def step_card(n, title, problem, why, fix, proof):
 
 
 def on_page(c, doc):
-    if doc.page == 1:
+    if doc.page == 1 and not PART2:
         return
     c.saveState()
     c.setFont("DV", 7.5); c.setFillColor(INK2)
-    c.drawString(M, 9 * mm, "Crowd Crush Early Warning · Improvement report v2 · BECE 355L, VIT Vellore")
-    c.drawRightString(W - M, 9 * mm, f"{doc.page}")
+    c.drawString(M, 9 * mm, "Crowd Crush Early Warning · Improvement report · " +
+                 ("Part 2: Stage 2 · " if PART2 else "v2 · ") + "BECE 355L, VIT Vellore")
+    c.drawRightString(W - M, 9 * mm, f"{doc.page + PAGE_OFFSET}")
     c.setStrokeColor(LINE); c.line(M, 12 * mm, W - M, 12 * mm)
     c.restoreState()
 
@@ -520,7 +527,8 @@ story += [P("10. Is it patentable?", "h1"),
           PageBreak()]
 
 # ------------------------------------------------------------------ 11 improve
-story += [P("11. How to improve it", "h1"),
+i11 = len(story)
+story += [P(f"{SEC_IMPROVE}. How to improve it" + (" — updated after Stage 2" if PART2 else ""), "h1"),
           table([["#", "Improvement", "Why", "Effort", "Status (v2)"],
                  ["1", "Run the held-out test clips once", "Gives the number you can officially report", "Low", f"<b>Done</b> — {pct(HO['accuracy'])} (§16)"],
                  ["2", "Build the offloading scheduler + packet-loss test", "Second novelty claim; graded cloud part", "Medium", "Handled separately"],
@@ -538,7 +546,7 @@ story += [P("11. How to improve it", "h1"),
           PageBreak()]
 
 # ------------------------------------------------------------------ 12 limits + viva
-story += [P("12. Limitations (say these yourself)", "h1"),
+story += [P(f"{SEC_LIMITS}. Limitations (say these yourself)" + (" — updated" if PART2 else ""), "h1"),
           table([["Limitation", "Why it matters"],
                  ["Tested on synthetic video only", f"{pct(HO['accuracy'])} held-out is about simulated bottlenecks, not real crowds"],
                  ["The realistic simulator lowers the full system to " + pct(NF["accuracy"]), "Pressure false-alarms on jostling at gate posts (§14); not tuned away"],
@@ -607,6 +615,7 @@ vpos = lambda v: [r for r in v if r["event_s"] is not None]
 vneg = lambda v: [r for r in v if r["event_s"] is None]
 
 # ------------------------------------------------------------------ 13 simulator
+i13 = len(story)
 story += [P("13. A realistic crowd simulator (with crush physics)", "h1"),
           callout("<b>Why:</b> in the old simulator people slow down and stop but <b>never push</b>, and they can stand "
                   "<b>on top of each other</b> (124 of 181 people overlapped in one jam). Crowd pressure measures the "
@@ -855,6 +864,7 @@ story += [P("16. Held-out results — the number to quote", "h1"),
           PageBreak()]
 
 # ------------------------------------------------------------------ Appendix A equations
+iA = len(story)
 story += [P("Appendix A. Every equation, step by step", "h1"),
           P("In the order the system uses them. Symbols: z = zone, i = person, t = time, N = number of people."),
           P("A.1 Measuring (each frame)", "h2"),
@@ -918,9 +928,81 @@ story += [P("Appendix B. What we did, in order", "h1"),
             "(1000+) once; report negative results; no claim about real crowds.", "small")]
 
 
-doc = BaseDocTemplate(OUT, pagesize=A4, leftMargin=M, rightMargin=M, topMargin=14 * mm, bottomMargin=16 * mm,
-                      title="Crowd Crush Early Warning — Improvement Report",
-                      author="Aswin Menon et al.", subject="BECE 355L project")
-doc.addPageTemplates([PageTemplate("p", [Frame(M, 16 * mm, CW, H - 30 * mm, id="f")], onPage=on_page)])
-doc.build(story)
+
+
+class Doc(BaseDocTemplate):
+    """Records the page of every section heading, for the contents list
+    and the PDF bookmarks."""
+    headings = []
+
+    def afterFlowable(self, fl):
+        if isinstance(fl, Paragraph) and fl.style.name == "h1":
+            self.headings.append((fl.getPlainText(), self.page + PAGE_OFFSET))
+
+
+def build(flowables):
+    Doc.headings = []
+    doc = Doc(OUT, pagesize=A4, leftMargin=M, rightMargin=M, topMargin=14 * mm, bottomMargin=16 * mm,
+              title="Crowd Crush Early Warning — Improvement Report" + (" (Part 2: Stage 2)" if PART2 else ""),
+              author="Aswin Menon et al.", subject="BECE 355L project")
+    doc.addPageTemplates([PageTemplate("p", [Frame(M, 16 * mm, CW, H - 30 * mm, id="f")], onPage=on_page)])
+    doc.build(flowables)
+    return list(Doc.headings)
+
+
+if PART2:
+    import copy
+    body = story[i13:iA] + story[i11:i13] + story[iA:]
+
+    def intro(pages):
+        """Part 2's opening page. pages: heading -> page (empty on pass 1)."""
+        def pg(prefix):
+            return next((str(v) for k, v in pages.items() if k.startswith(prefix)), "—")
+        return [
+            P("Part 2 — Stage 2: what we did next", "title"), Spacer(1, 3),
+            P("Pages 1–16 are the Stage 1 report, unchanged. This part adds everything done after it: the held-out "
+              "test, a physics-based crush simulator, the test of whether crowd pressure works when people push, "
+              "perspective correction and zone size — and every equation used.", "sub"),
+            Spacer(1, 8),
+            tiles([(pct(HO["accuracy"]), "held-out accuracy — 80 unseen clips, run once"),
+                   (f"7.5% → {pct(NP['sensitivity'])}", "events caught by pressure alone, once people push"),
+                   (f"{pct(TS['accuracy'])} → {pct(TH['accuracy'])}", "tilted camera: single scale → homography")]),
+            Spacer(1, 8),
+            P("Stage 2 at a glance", "h2"),
+            table([["Task", "What we did", "Result", "Page"],
+                   ["Held-out test", "Ran 80 never-seen clips once, settings frozen",
+                    f"<b>{pct(HO['accuracy'])}</b> (CI {ci(HO)}) — the number to quote", pg("16.")],
+                   ["Realistic simulator", "Social-force physics: bodies touch, compress and push",
+                    "6–7 people/m² peaks, no overlap, zero contact before the event", pg("13.")],
+                   ["Pressure test", "Same evaluation on the physics clips",
+                    f"Pressure catches {pct(NP['sensitivity'])} of events and warns first — but false-alarms; "
+                    f"full system {pct(NF['accuracy'])}", pg("14.")],
+                   ["Perspective", "Homography: zones in metres for a tilted camera",
+                    f"Speed error removed; accuracy {pct(TS['accuracy'])} → {pct(TH['accuracy'])}", pg("15.")],
+                   ["Zone size", "Finer and non-uniform grids near the gate",
+                    "Not faster: small zones could not calibrate; mixed sizes caused false alarms", pg("15.")],
+                   ["No regression", "Old clips re-run after all changes", f"{pct(REG['accuracy'])}; all 80 logs byte-identical", pg("15.")]],
+                  [30 * mm, 52 * mm, CW - 96 * mm, 14 * mm]),
+            P("What this updates in Part 1", "h2"),
+            table([["Part 1 said", "Now", "Page"],
+                   ["“Test clips not yet run” (§12)", f"Run once: <b>{pct(HO['accuracy'])}</b> held-out", pg("16.")],
+                   ["Pressure alone catches 7.5% of events (§7)", f"Because simulated people never pushed. With pushing: {pct(NP['sensitivity'])}", pg("14.")],
+                   ["Improvements 1, 3, 6, 7 open (§11)", "Done — see the updated plan", pg(SEC_IMPROVE + ".")],
+                   ["Limitations and viva cheat sheet (§12)", "Updated with the Stage 2 results", pg(SEC_LIMITS + ".")]],
+                  [70 * mm, CW - 84 * mm, 14 * mm]),
+            Spacer(1, 6),
+            P("Section numbers, figure numbers and page numbers continue from Part 1. The full contents of both "
+              "parts are on the cover; the PDF also has clickable bookmarks.", "small"),
+            PageBreak()]
+
+    # build until the page numbers quoted on the intro page stop moving
+    pages = {}
+    for _ in range(4):
+        heads = build(intro(pages) + copy.deepcopy(body))
+        if dict(heads) == pages:
+            break
+        pages = dict(heads)
+    json.dump(heads, open(os.path.join(S, "part2_headings.json"), "w"), indent=1)
+else:
+    build(story)
 print("wrote", OUT)

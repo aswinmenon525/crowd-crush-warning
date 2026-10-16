@@ -327,6 +327,7 @@ experiment that demonstrates this is still to do.)
 | `src/validate_crush_sim.py` | checks the simulator against its own ground truth |
 | `src/make_tilted_view.py` | tilted-camera copy of a clip, to test `--homography` |
 | `docs/results_heldout.md` | the held-out number, run once |
+| `docs/Improvement_Report_Combined.pdf` | the Stage 1 report unchanged, plus Stage 2 from page 17 |
 | `docs/Improvement_Report_v2.pdf` | version 2 of the report, with every equation |
 
 ---
