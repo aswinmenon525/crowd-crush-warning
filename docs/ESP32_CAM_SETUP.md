@@ -4,6 +4,10 @@
 `src/crowd_risk.py` can read it as a live source. No Python changes needed —
 the pipeline already accepts a stream URL.
 
+The ESP32-CAM only **streams** video (Arduino's stock CameraWebServer
+example). All analysis runs on a laptop or Raspberry Pi that reads the
+stream.
+
 **Done when:** this command runs and produces an annotated video:
 
 ```bash
@@ -89,6 +93,12 @@ Also turn the **flash LED off** — it draws a lot of current and causes resets.
   corrupts every velocity reading. Clamp or tape it down.
 - Mount it **high and angled downward**. The flatter the angle, the worse the
   perspective distortion and the less meaningful the density figures.
+- If it looks down at an angle rather than straight down, measure **four
+  points on the floor** the camera can see (tile corners, a doorway) and use
+  `--homography "u,v,X,Y;u,v,X,Y;u,v,X,Y;u,v,X,Y"` (pixel position u,v and
+  floor position X,Y in metres) instead of `--auto-scale`. Zones then become
+  squares in metres and far people count the same as near ones. On simulated
+  tilted footage this raised accuracy from 56 % to 78 %.
 - Aim at a spot where people actually walk through — a corridor, a stairwell
   exit, a canteen queue.
 
@@ -98,12 +108,17 @@ Also turn the **flash LED off** — it draws a lot of current and causes resets.
 
 - **Low resolution.** People will be small in frame; the same detection problem
   we already hit at 640 px. Mount closer or more overhead to compensate.
-- **Wi-Fi jitter.** Dropped and delayed frames add noise to optical flow. The
-  pipeline auto-reconnects after 50 consecutive misses, but the gap still
-  distorts that window.
-- **No reported frame rate.** MJPEG streams do not advertise fps, so the code
-  assumes 10 fps. Speeds are in px/s, so this scales `Var(v)` — keep the same
-  assumption across any runs you compare.
+- **Wi-Fi jitter.** On a live stream the pipeline timestamps every frame
+  when it arrives and measures motion between frames about 1/3 s apart
+  (`--flow-dt 0.33`) by that real clock, so an uneven frame rate no longer
+  distorts speeds. Long gaps still matter: after 50 consecutive missed
+  frames it reconnects, and the motion measured across a gap is unreliable.
+- **No reported frame rate.** MJPEG streams do not advertise fps. Speeds are
+  in m/s and computed from real arrival times, and smoothing and alarm
+  persistence are in seconds, so the frame rate does not change the risk
+  numbers. The code still assumes 10 fps for two cosmetic things only: the
+  `t_s` column of the CSV log (frame number / 10) and the playback speed of
+  the `--annotate` video.
 - **Extra network hop.** The camera link is local Wi-Fi, not the congested
   cellular uplink the design protects against. Worth one sentence in the report
   so the distinction is explicit.
