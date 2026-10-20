@@ -122,6 +122,7 @@ src/
 tests/                 unit tests:  python -m pytest tests -q
 docs/
   ESP32_CAM_SETUP.md   camera node setup (hardware task)
+  TEAM_GUIDE_Pi_and_AWS.pdf   who does what: Raspberry Pi, IoT Core, DynamoDB, S3, EC2
   AWS_IOT_SETUP.md     AWS IoT Core setup + first test (cloud task)
   PROGRESS_NOTE.md     what has been done, for the report
   ROADMAP.md           what accuracy means, and the tasks to raise it
