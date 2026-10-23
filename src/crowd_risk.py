@@ -783,6 +783,11 @@ def main():
 
     misses = 0
     n_cuts = n_crowd_ref = 0
+    zoom = 1.0      # camera zoom relative to the first frame (moving camera)
+    if args.camera_motion == "compensate" and (Hg is not None or xe is not None
+                                               or ye is not None):
+        print("[camera] zones in metres assume a fixed camera: zoom is not "
+              "tracked with --homography / --grid-x / --grid-y")
     while not stop["now"]:
         if args.max_frames and f >= args.max_frames:
             print(f"[stop] reached --max-frames {args.max_frames}")
@@ -815,7 +820,8 @@ def main():
         # where people were in the OLDER frame, which is kept with it
         if moving:
             pts, widths = detect(frame)
-        hist.append((t_now, gray, pts * args.flow_scale if moving else None))
+        hist.append((t_now, gray, pts * args.flow_scale if moving else None,
+                     zoom))
         while len(hist) > 2 and t_now - hist[1][0] >= args.flow_dt:
             hist.popleft()
         if len(hist) < 2:
@@ -823,7 +829,7 @@ def main():
                 _bar(writer, frame, W, H, f"t={f / fps:5.1f}s  waiting for motion")
             f += 1
             continue
-        t_old, old_gray, old_pts = hist[0]
+        t_old, old_gray, old_pts, old_zoom = hist[0]
         dt = t_now - t_old
 
         if not moving:
@@ -839,7 +845,7 @@ def main():
                 # between them means nothing. Start again from this frame.
                 n_cuts += 1
                 hist.clear()
-                hist.append((t_now, gray, pts * args.flow_scale))
+                hist.append((t_now, gray, pts * args.flow_scale, zoom))
                 if writer is not None:
                     _bar(writer, frame, W, H,
                          f"t={f / fps:5.1f}s  scene cut - restarting measurement")
@@ -847,6 +853,12 @@ def main():
                 continue
             n_crowd_ref += not floor
             pan = M[0, 2] / (args.flow_scale * dt)   # px/s, x
+            # Zoom since the start of the run. Zooming out makes people
+            # smaller, so the same zone holds more of them: without this
+            # the scale would read a zoom as a rise in density. Stored
+            # with the frame, so the next pair continues from it.
+            zoom = old_zoom * float(np.sqrt(abs(np.linalg.det(M[:, :2]))))
+            hist[-1] = hist[-1][:3] + (zoom,)
             # undo the camera's move, so the flow sees only the people's
             old_gray = cv2.warpAffine(old_gray, M, old_gray.shape[::-1],
                                       borderMode=cv2.BORDER_REPLICATE)
@@ -854,8 +866,13 @@ def main():
         flow = cv2.calcOpticalFlowFarneback(
             old_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
         if args.auto_scale and len(widths):
-            width_samples.extend(widths.tolist())
-        rho, mean, var, P_raw, counts = zone_stats(grid, pts, flow, dt,
+            # widths at the first frame's zoom, so the scale stays valid
+            width_samples.extend((widths / zoom).tolist())
+        g_now = grid
+        if moving and zoom != 1.0 and grid.uniform_px:
+            # same pixel zones, metres per pixel follow the zoom
+            g_now = ZoneGrid(W, H, gx, gy, grid.px_per_m * zoom)
+        rho, mean, var, P_raw, counts = zone_stats(g_now, pts, flow, dt,
                                                    args.flow_scale, args.flow_at,
                                                    args.min_samples)
         P = risk.update(t_now, rho, var, mean, counts)
@@ -957,7 +974,8 @@ def main():
             worst = max(states, key=RISK_ORDER.index)
             cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR[worst], -1)
             _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}"
-                   + (f"  camera pan {pan:+.0f} px/s (removed)" if moving else ""),
+                   + (f"  camera: pan {pan:+.0f} px/s, zoom x{zoom:.2f} (removed)"
+                      if moving else ""),
                    (10, H - 9), 0.55)
             writer.write(vis)
 
