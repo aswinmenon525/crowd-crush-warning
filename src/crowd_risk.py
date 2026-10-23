@@ -971,6 +971,35 @@ def main():
                 _label(vis, f"n={int(counts[k])} v={spd:.2f}", (x0 + 4, y0 + 16), 0.4)
             for (x, y) in pts:
                 cv2.circle(vis, (int(x), int(y)), 2, (0, 0, 0), -1)
+            # which way each zone is moving, as in count / speed / direction
+            # monitoring (Kaka Khel et al., IEEE Access 2023): the mean
+            # image-plane velocity of the people in the zone, arrow length
+            # = distance covered in 1 s, capped at half a zone. Display
+            # only; nothing here feeds the risk states.
+            if len(pts):
+                fh, fw = flow.shape[:2]
+                fxi = np.clip((pts[:, 0] * args.flow_scale).astype(int), 0, fw - 1)
+                fyi = np.clip((pts[:, 1] * args.flow_scale).astype(int), 0, fh - 1)
+                vpx = flow[fyi, fxi] / (args.flow_scale * dt)        # px/s
+                zi = g_now.index(pts)
+                for k in range(grid.n):
+                    sel = zi == k
+                    if sel.sum() < args.min_samples:
+                        continue
+                    poly = grid.polygon(k)
+                    c = poly.mean(0)
+                    d = vpx[sel].mean(0)
+                    lim = 0.5 * min(np.ptp(poly[:, 0]), np.ptp(poly[:, 1]))
+                    n_d = np.linalg.norm(d)
+                    if n_d < 1e-3:
+                        continue
+                    d = d * min(1.0, lim / n_d)
+                    cv2.arrowedLine(vis, (int(c[0]), int(c[1])),
+                                    (int(c[0] + d[0]), int(c[1] + d[1])),
+                                    (255, 255, 255), 3, tipLength=0.3)
+                    cv2.arrowedLine(vis, (int(c[0]), int(c[1])),
+                                    (int(c[0] + d[0]), int(c[1] + d[1])),
+                                    (0, 0, 0), 1, tipLength=0.3)
             worst = max(states, key=RISK_ORDER.index)
             cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR[worst], -1)
             _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}"
