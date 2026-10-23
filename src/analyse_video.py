@@ -24,8 +24,8 @@ Choosing the options
     --crowd normal    people clearly visible (default)
     --crowd packed    shoulder to shoulder, mostly heads: tiled detection,
                       lower confidence. ~1 s per frame on a laptop CPU
-    --detector head   head model (YOLO11n fine-tuned on Open Images heads,
-                      data/heads/train_head.py); scale from 0.18 m head width
+    --detector head   head model, if you train one (src/head_model/; not
+                      finished, future work); scale from 0.18 m head width
     --detector blob   only for the simulator's circle videos
 
 A broadcast with camera cuts: analyse each shot separately with
@@ -113,7 +113,7 @@ def pipeline_args(a, calib_frames, event_frame):
         if a.detector == "head" and not os.path.exists(w):
             raise SystemExit(f"head model {w} not found: download it from the "
                              "project's GitHub Release, or train it with "
-                             "data/heads/train_head.py (see docs/HEAD_DETECTION.md)")
+                             "src/head_model/train_head.py (future work)")
         args += ["--detector", "yolo", "--weights", w] + DETECT[(a.detector, a.crowd)]
     if a.px_per_m:
         args += ["--px-per-m", str(a.px_per_m)]

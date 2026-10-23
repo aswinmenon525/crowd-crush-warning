@@ -165,7 +165,13 @@ crush, earlier than the pressure rise at ~10 min.
 
 ## Known limitations — state these honestly, do not paper over them
 
-- **Not head detection.** Using stock `yolo11n.pt`, COCO class 0 = person,
+- **Not head detection.** Head-model training (`src/head_model/`, Open Images
+  heads) was started and stopped on request after 6 rounds (val mAP50
+  0.58-0.60); not evaluated, not used. Future work.
+- Detector scored on 88 held-out Open Images crowd photos (1780 heads,
+  `docs/results_detectors/`): YOLO11n one pass 130 % of true count, recall
+  78.8 %, precision 60.5 %; 4x3 tiles 274 %, 81.5 %, 29.7 % (part-boxes).
+- Using stock `yolo11n.pt`, COCO class 0 = person,
   whole-body boxes. The block diagram says "YOLO Head Detection" — that is
   the plan, not what runs. Head detection is needed only above ~4 people/m^2.
 - **Perspective correction exists but is tested on synthetic tilt only.**
