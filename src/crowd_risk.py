@@ -82,11 +82,12 @@ class YoloDetector:
     head class id. See notes at the bottom of this file.
     """
 
-    def __init__(self, weights, conf=0.25, classes=(0,), imgsz=640, tiles=None):
+    def __init__(self, weights, conf=0.25, classes=(0,), imgsz=640, tiles=None,
+                 merge_ios=None):
         from ultralytics import YOLO
         self.model = YOLO(weights)
         self.conf, self.classes, self.imgsz = conf, list(classes), imgsz
-        self.tiles = tiles
+        self.tiles, self.merge_ios = tiles, merge_ios
 
     def _predict(self, img):
         r = self.model.predict(img, conf=self.conf, classes=self.classes,
@@ -114,12 +115,32 @@ class YoloDetector:
                 B.append(b + [x0, y0, x0, y0])
                 S.append(c)
         B, S = np.concatenate(B), np.concatenate(S)
+        self.last_conf = S
         if len(B) == 0:
             return B
         # people cut by a tile edge appear twice: keep the stronger box
         keep = cv2.dnn.NMSBoxes([[float(x0), float(y0), float(x1 - x0), float(y1 - y0)]
                                  for x0, y0, x1, y1 in B], S.tolist(), self.conf, 0.5)
-        return B[np.array(keep, dtype=int).ravel()]
+        keep = np.array(keep, dtype=int).ravel()
+        B, S = B[keep], S[keep]
+        if self.merge_ios:
+            # A person cut by a tile edge also comes back as a PART box
+            # inside the whole one; IoU is low, so NMS keeps both. Drop a
+            # box when most of it (intersection / its own area) lies in a
+            # stronger box, as SAHI's merging does.
+            order = np.argsort(-S)
+            B, S = B[order], S[order]
+            area = (B[:, 2] - B[:, 0]) * (B[:, 3] - B[:, 1])
+            drop = np.zeros(len(B), bool)
+            for i in range(len(B)):
+                if drop[i]:
+                    continue
+                ix = (np.clip(np.minimum(B[i, 2], B[i + 1:, 2]) - np.maximum(B[i, 0], B[i + 1:, 0]), 0, None) *
+                      np.clip(np.minimum(B[i, 3], B[i + 1:, 3]) - np.maximum(B[i, 1], B[i + 1:, 1]), 0, None))
+                drop[i + 1:] |= ix / (np.minimum(area[i], area[i + 1:]) + 1e-9) >= self.merge_ios
+            B, S = B[~drop], S[~drop]
+        self.last_conf = S
+        return B
 
     def __call__(self, frame):
         if self.tiles:
@@ -576,6 +597,10 @@ def main():
     ap.add_argument("--tiles", default=None, metavar="NxM",
                     help="YOLO only: detect on NxM overlapping tiles, each "
                          "enlarged to --imgsz (for wide shots of packed crowds)")
+    ap.add_argument("--merge-ios", type=float, default=None, metavar="R",
+                    help="with --tiles: also drop a box when this share of it "
+                         "lies inside a stronger box (part-boxes cut by tile "
+                         "edges); e.g. 0.6")
     ap.add_argument("--grid", default="6x4", help="columns x rows")
     ap.add_argument("--grid-x", default=None, metavar="EDGES_M",
                     help="zone edges across the view in metres, e.g. "
@@ -716,7 +741,7 @@ def main():
     detect = detect_blob if args.detector == "blob" else \
         YoloDetector(args.weights, args.conf, args.classes, args.imgsz,
                      tuple(int(v) for v in args.tiles.lower().split("x"))
-                     if args.tiles else None)
+                     if args.tiles else None, args.merge_ios)
 
     client = None
     if args.mqtt:
