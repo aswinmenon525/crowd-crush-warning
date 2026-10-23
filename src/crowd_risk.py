@@ -443,6 +443,54 @@ class RiskEstimator:
         return out
 
 
+def camera_motion(flow, prev, cur, pts=None, radius=0.0):
+    """Estimate how the CAMERA moved between two frames (pan / tilt / zoom).
+
+    A panning camera makes every pixel move, so optical flow reports the
+    whole crowd as walking even when everyone stands still. This is the
+    usual video-stabilisation method: track corner points (floor marks,
+    edges of buildings) from one frame to the next and fit one similarity
+    transform (shift, rotation, zoom) with RANSAC. Points on or near
+    detected people (radius: a few body widths, to cover the whole body and
+    how far it moves between the frames) are left out. If the crowd fills
+    the view and too little background is left, the motion is NOT guessed:
+    a fit to people locks onto the crowd's own walking speed.
+
+    Returns (camera flow field, same shape as flow, or None; fraction of
+    tracked points that agree with the fit; histogram correlation between
+    the frames). Low values of either mean the two frames are probably not
+    the same shot (a cut).
+    """
+    fh, fw = flow.shape[:2]
+    h1 = cv2.calcHist([prev], [0], None, [32], [0, 256])
+    h2 = cv2.calcHist([cur], [0], None, [32], [0, 256])
+    corr = float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL))
+    p0 = cv2.goodFeaturesToTrack(prev, 400, 0.01, 5)
+    if p0 is None or len(p0) < 12:
+        return None, 0.0, corr
+    p0 = p0.reshape(-1, 2)
+    if pts is not None and len(pts) and radius > 0:
+        d2 = ((p0[:, None, :] - pts[None, :, :]) ** 2).sum(-1).min(1)
+        p0 = p0[d2 > radius ** 2]
+        if len(p0) < 12:
+            return None, 0.0, corr
+    p1, st, _ = cv2.calcOpticalFlowPyrLK(prev, cur, p0.reshape(-1, 1, 2), None,
+                                         winSize=(21, 21), maxLevel=4)
+    good = st.ravel() == 1
+    if good.sum() < 12:
+        return None, 0.0, corr
+    M, inl = cv2.estimateAffinePartial2D(p0[good], p1.reshape(-1, 2)[good],
+                                         method=cv2.RANSAC,
+                                         ransacReprojThreshold=1.0)
+    if M is None:
+        return None, 0.0, corr
+    gx, gy = np.meshgrid(np.arange(fw, dtype=np.float32),
+                         np.arange(fh, dtype=np.float32))
+    cam = np.stack([M[0, 0] * gx + M[0, 1] * gy + M[0, 2] - gx,
+                    M[1, 0] * gx + M[1, 1] * gy + M[1, 2] - gy], -1)
+    return cam, float(inl.sum()) / len(p0), corr
+
+
 # ----------------------------------------------------------------------
 # main
 # ----------------------------------------------------------------------
@@ -463,6 +511,14 @@ def _label(img, text, org, scale):
     cv2.rectangle(img, (x - 2, y - th - 3), (x + tw + 2, y + base), (255, 255, 255), -1)
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (30, 30, 30), 1,
                 cv2.LINE_AA)
+
+def _bar(writer, frame, W, H, text):
+    """Write a frame with only a grey status bar (no measurement yet)."""
+    vis = frame.copy()
+    cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR["CALIB"], -1)
+    _label(vis, text, (10, H - 9), 0.55)
+    writer.write(vis)
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -514,6 +570,13 @@ def main():
                          "pedestrian velocities only, which is what crowd "
                          "pressure is defined over. 'pixels' averages the "
                          "whole zone and is contaminated by empty floor.")
+    ap.add_argument("--camera-motion", choices=["none", "compensate"],
+                    default="none",
+                    help="'compensate' for a moving (panning / handheld) camera: "
+                         "the camera's own motion is estimated each frame and "
+                         "subtracted, so people are measured against the "
+                         "ground, and scene cuts restart the measurement. "
+                         "Zones stay fixed to the IMAGE, not the floor")
     ap.add_argument("--min-samples", type=int, default=3,
                     help="a zone needs at least this many people before its "
                          "speed variance means anything")
@@ -672,6 +735,7 @@ def main():
     signal.signal(signal.SIGINT, _sigint)
 
     misses = 0
+    n_cuts = 0
     while not stop["now"]:
         if args.max_frames and f >= args.max_frames:
             print(f"[stop] reached --max-frames {args.max_frames}")
@@ -702,7 +766,10 @@ def main():
         hist.append((t_now, gray))
         while len(hist) > 2 and t_now - hist[1][0] >= args.flow_dt:
             hist.popleft()
+        moving = args.camera_motion == "compensate"
         if len(hist) < 2:
+            if moving and writer is not None:   # keep the video complete
+                _bar(writer, frame, W, H, f"t={f / fps:5.1f}s  waiting for motion")
             f += 1
             continue
         t_old, old_gray = hist[0]
@@ -712,6 +779,27 @@ def main():
             old_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
 
         pts, widths = detect(frame)
+        if moving:
+            # 3 body widths: tested on a panning copy of a sim clip, 1-2
+            # widths let corners on people into the fit (8 px error), 3 gave
+            # 0.01 px mean error
+            r = 3 * (np.median(widths) if len(widths) else 20.0) * args.flow_scale
+            cam, inl, corr = camera_motion(flow, old_gray, gray,
+                                           pts * args.flow_scale, r)
+            if cam is None or inl < 0.2 or corr < 0.5:
+                # a cut (the two frames show different scenes) or no floor
+                # visible to measure the camera against: the flow means
+                # nothing, so start again from this frame.
+                n_cuts += 1
+                hist.clear()
+                hist.append((t_now, gray))
+                if writer is not None:
+                    _bar(writer, frame, W, H,
+                         f"t={f / fps:5.1f}s  scene cut / camera motion unknown - skipped")
+                f += 1
+                continue
+            pan = cam[..., 0].mean() / (args.flow_scale * dt)   # px/s, x
+            flow = flow - cam
         if args.auto_scale and len(widths):
             width_samples.extend(widths.tolist())
         rho, mean, var, P_raw, counts = zone_stats(grid, pts, flow, dt,
@@ -815,7 +903,8 @@ def main():
                 cv2.circle(vis, (int(x), int(y)), 2, (0, 0, 0), -1)
             worst = max(states, key=RISK_ORDER.index)
             cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR[worst], -1)
-            _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}",
+            _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}"
+                   + (f"  camera pan {pan:+.0f} px/s (removed)" if moving else ""),
                    (10, H - 9), 0.55)
             writer.write(vis)
 
@@ -830,6 +919,8 @@ def main():
     if aws:
         aws.close()
 
+    if args.camera_motion == "compensate":
+        print(f"[camera] {n_cuts} frame(s) skipped (scene cut or camera motion unknown)")
     print(f"processed {f} frames in {time.time()-t0:.1f}s "
           f"({f/max(time.time()-t0,1e-6):.1f} fps)")
     if first_warn is not None:
