@@ -36,8 +36,8 @@ P[z]       = rho[z] * Var(v)[z]
 A **second indicator** catches what pressure misses. If a jam goes completely
 still, optical flow goes to zero, `Var(v)` collapses, and pressure alone reads
 the crowd as SAFE — the most dangerous state there is. A zone is therefore
-flagged `STALLED` when its speed drops below 0.6x its own baseline while
-density rises above 1.1x.
+flagged `STALLED` when its speed drops below 0.7x its own normal speed while
+it holds at least 4 people; a stall that lasts 3 s becomes `CRITICAL`.
 
 ---
 
@@ -104,6 +104,20 @@ python src/crowd_risk.py --source http://<CAM-IP>:81/stream --detector yolo \
 
 See `docs/ESP32_CAM_SETUP.md`.
 
+### Your own video, in one command
+
+```bash
+python src/analyse_video.py data/real/myclip.mp4                       # fixed camera
+python src/analyse_video.py tv.mp4 --camera moving --crowd packed      # panning, packed
+python src/evaluate.py --own data/own                                  # your recorded pos_/neg_ pairs
+python src/eval_trajectories.py run.txt --fps 16 --unit cm --calib-s 10   # experiment trajectories
+```
+
+`--camera moving` removes pan and zoom before measuring motion;
+`--crowd packed` detects on enlarged tiles. Step-by-step guide, AI-video
+prompts and a safe recording protocol: `docs/HOW_TO_USE_REAL_VIDEO.md`.
+Which paper each part follows: `docs/PAPER_MAPPING.md`.
+
 ---
 
 ## Repository layout
@@ -111,6 +125,8 @@ See `docs/ESP32_CAM_SETUP.md`.
 ```
 src/
   crowd_risk.py        detection + optical flow + per-zone pressure + MQTT
+  analyse_video.py     any video in one command: trim, crop, mask, 15 fps, report
+  eval_trajectories.py the risk logic on measured trajectories (id frame x y)
   aws_iot.py           AWS IoT Core publisher (--aws-iot)
   make_test_video.py   synthetic crowd with known ground-truth events
   make_crush_video.py  social-force crowd with pushing and body contact
@@ -121,6 +137,8 @@ src/
   compare_versions.py  original vs current pipeline, side by side, on any video
 tests/                 unit tests:  python -m pytest tests -q
 docs/
+  HOW_TO_USE_REAL_VIDEO.md   real / AI / recorded video, trajectories, what to claim
+  PAPER_MAPPING.md     which reference each part follows, claims to correct
   ESP32_CAM_SETUP.md   camera node setup (hardware task)
   TEAM_GUIDE_Pi_and_AWS.pdf   who does what: Raspberry Pi, IoT Core, DynamoDB, S3, EC2
   AWS_IOT_SETUP.md     AWS IoT Core setup + first test (cloud task)

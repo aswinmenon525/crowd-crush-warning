@@ -163,3 +163,44 @@ def test_uneven_edges_put_small_zones_at_the_gate():
     assert g.gx == 5 and g.gy == 2
     assert np.allclose(g.area_m2.reshape(2, 5)[0], [36, 9, 4.5, 4.5, 18])
     assert g.index(np.array([[10.5 * 60, 1.0]]))[0] == 2
+
+
+def test_camera_motion_recovers_a_pan():
+    """A textured floor shifted by a known amount: the fitted camera motion
+    must be that shift, and warping by it must line the frames up."""
+    import cv2
+    from crowd_risk import camera_motion
+    rng = np.random.default_rng(1)
+    floor = cv2.resize(rng.integers(0, 255, (40, 60)).astype(np.uint8), (300, 200),
+                       interpolation=cv2.INTER_NEAREST)
+    M_true = np.float32([[1, 0, 6.0], [0, 1, -3.0]])
+    moved = cv2.warpAffine(floor, M_true, (300, 200), borderMode=cv2.BORDER_REFLECT)
+    M, inl, corr, on_floor = camera_motion(floor, moved)
+    assert np.allclose(M[:, 2], [6.0, -3.0], atol=0.2)
+    assert inl > 0.5 and corr > 0.9
+
+
+def test_trajectories_standstill_is_flagged(tmp_path):
+    """40 people walk at 1 m/s, then all stop at 20 s. Pressure collapses
+    (everyone equally still), so only the slowdown rule can catch it."""
+    import subprocess
+    rng = np.random.default_rng(0)
+    x0 = rng.uniform(0, 10, 40)
+    y0 = rng.uniform(0, 5, 40)
+    fps, lines = 10, ["# id frame x y (m)"]
+    for f in range(300):
+        t = f / fps
+        walked = min(t, 20.0)
+        for i in range(40):
+            j = rng.normal(0, 0.01, 2)                   # measurement noise
+            lines.append(f"{i} {f} {x0[i] + walked + j[0]:.4f} {y0[i] + j[1]:.4f}")
+    p = tmp_path / "walk_then_stop.txt"
+    p.write_text("\n".join(lines))
+    out = subprocess.run(
+        [sys.executable, os.path.join(os.path.dirname(__file__), "..", "src",
+                                      "eval_trajectories.py"),
+         str(p), "--fps", str(fps), "--unit", "m", "--area", "0,0,40,5",
+         "--grid", "1x1", "--calib-s", "10", "--event-s", "20"],
+        capture_output=True, text=True, check=True).stdout
+    assert "first STALLED" in out
+    assert "after it" in out and "FALSE ALARM" not in out
