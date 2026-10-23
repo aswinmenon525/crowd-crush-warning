@@ -1,0 +1,39 @@
+== uo-180-180-070
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 1600 frames, 148 people, peak zone density 4.2 /m^2
+first STALLED : 15.1 s   (some zone in STALLED for 8.0 s)
+first CRITICAL: 17.1 s   (some zone in CRITICAL for 79.6 s)
+== uo-180-180-095
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 1589 frames, 159 people, peak zone density 4.2 /m^2
+first STALLED : 16.8 s   (some zone in STALLED for 7.6 s)
+first CRITICAL: 18.8 s   (some zone in CRITICAL for 77.9 s)
+== uo-180-180-120
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 1312 frames, 170 people, peak zone density 3.1 /m^2
+first STALLED : 27.3 s   (some zone in STALLED for 9.8 s)
+first CRITICAL: 29.3 s   (some zone in CRITICAL for 50.1 s)
+== uo-180-180-180
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 1439 frames, 220 people, peak zone density 2.8 /m^2
+no alarm: every zone stayed SAFE
+== uo-145-180-180
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 1219 frames, 175 people, peak zone density 2.8 /m^2
+no alarm: every zone stayed SAFE
+== uo-100-180-180
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 944 frames, 121 people, peak zone density 1.9 /m^2
+no alarm: every zone stayed SAFE
+== uo-070-180-180
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 1288 frames, 111 people, peak zone density 1.7 /m^2
+no alarm: every zone stayed SAFE
+== uo-060-180-180
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 905 frames, 66 people, peak zone density 1.4 /m^2
+no alarm: every zone stayed SAFE
+== uo-050-180-180
+[calib] learned normal from uo-180-180-180.txt frames 400,1284: normal speed 0.99 m/s, 0 zone(s) too empty
+[run] 975 frames, 61 people, peak zone density 1.4 /m^2
+no alarm: every zone stayed SAFE
