@@ -143,6 +143,8 @@ class Crowd:
         self.v = np.zeros((n, 2)); self.v[:, 0] = self.v0
         self.vbar = self.v0.copy()
         self.contact = np.zeros(n)            # contact force magnitude, N
+        self.id = np.arange(n)                # stable person ids, for trajectories
+        self.next_id = n
         self.max_comp = 0.0                   # deepest compression seen, m
         self.min_ratio = 1.0                  # min d_ij / r_ij seen
 
@@ -247,6 +249,8 @@ class Crowd:
             self.v = np.vstack([self.v, (self.arr_v0[k], 0.0)])
             self.vbar = np.append(self.vbar, self.arr_v0[k])
             self.contact = np.append(self.contact, 0.0)
+            self.id = np.append(self.id, self.next_id)
+            self.next_id += 1
             self.next_arr += 1
 
     def step(self, t, dt, t_event):
@@ -263,7 +267,7 @@ class Crowd:
         self.vbar += a * (np.einsum("ij,ij->i", self.v, e) - self.vbar)
         keep = self.x[:, 0] < X_EXIT
         if not keep.all():
-            for name in ("x", "r", "v0", "v", "vbar", "contact"):
+            for name in ("x", "r", "v0", "v", "vbar", "contact", "id"):
                 setattr(self, name, getattr(self, name)[keep])
 
 
@@ -320,6 +324,10 @@ def main():
     ap.add_argument("--truth-grid", default="16x9",
                     help="ground-truth zones, columns x rows over 16 x 9 m")
     ap.add_argument("--dump-positions", default=None, metavar="NPZ")
+    ap.add_argument("--dump-trajectories", default=None, metavar="TXT",
+                    help="every person's path as 'id frame x y' in metres, the "
+                         "layout of the Juelich pedestrian-experiment files "
+                         "(those are in cm), for src/eval_trajectories.py")
     ap.add_argument("--inflow", type=float, default=INFLOW,
                     help="arrivals per second (default %(default)s)")
     ap.add_argument("--v-max", type=float, default=V_MAX,
@@ -341,6 +349,9 @@ def main():
     tw.writerow(["frame", "t_s", "zone", "count", "density", "mean_speed",
                  "var_speed", "pressure", "contact_force"])
     dump = [] if args.dump_positions else None
+    traj = open(args.dump_trajectories, "w") if args.dump_trajectories else None
+    if traj:
+        traj.write(f"# id frame x/m y/m   fps {FPS}, scene {W_M} x {H_M} m\n")
     dt = 1.0 / (FPS * SUBSTEPS)
     t = 0.0
     for f in range(n_frames):
@@ -348,11 +359,17 @@ def main():
         tw.writerows(truth_rows(crowd, f, gx, gy))
         if dump is not None:
             dump.append(np.hstack([crowd.x, crowd.v, crowd.r[:, None]]))
+        if traj:
+            vis = (crowd.x[:, 0] >= 0) & (crowd.x[:, 0] <= W_M)
+            for i, (x, y) in zip(crowd.id[vis], crowd.x[vis]):
+                traj.write(f"{i} {f} {x:.4f} {y:.4f}\n")
         for _ in range(SUBSTEPS):
             crowd.step(t, dt, t_event)
             t += dt
     vw.release()
     ft.close()
+    if traj:
+        traj.close()
     if dump is not None:
         np.savez_compressed(args.dump_positions, frames=np.array(dump, dtype=object),
                             fps=FPS, px_per_m=PX)

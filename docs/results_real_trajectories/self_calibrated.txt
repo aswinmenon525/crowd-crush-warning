@@ -1,0 +1,9 @@
+uo-180-180-070   first STALLED : 13.3 s   (some zone in STALLED for 6.4 s) first CRITICAL: 15.3 s   (some zone in CRITICAL for 81.4 s) 
+uo-180-180-095   first STALLED : 14.7 s   (some zone in STALLED for 5.8 s) first CRITICAL: 16.7 s   (some zone in CRITICAL for 80.0 s) 
+uo-180-180-120   first STALLED : 20.4 s   (some zone in STALLED for 3.6 s) first CRITICAL: 22.4 s   (some zone in CRITICAL for 57.0 s) 
+uo-180-180-180   no alarm: every zone stayed SAFE 
+uo-145-180-180   no alarm: every zone stayed SAFE 
+uo-100-180-180   no alarm: every zone stayed SAFE 
+uo-070-180-180   no alarm: every zone stayed SAFE 
+uo-060-180-180   no alarm: every zone stayed SAFE 
+uo-050-180-180   no alarm: every zone stayed SAFE 

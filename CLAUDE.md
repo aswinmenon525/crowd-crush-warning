@@ -114,6 +114,17 @@ slowdown) but false-alarms on harmless jostling at gate posts (specificity
 60 %). Not tuned away. Pooled-spread thresholds assume all zones fluctuate
 alike: zones must be similar in floor area and hold several people when calm.
 
+**Real festival footage, moving TV camera (23 Oct 2026).** Thrissur Pooram
+broadcast, 57 s: ads/ticker cropped, logos inpainted, ad-layout picture
+scaled back to full frame, split into camera shots. `--camera-motion
+compensate` (track background corners, fit similarity transform with RANSAC,
+warp the older frame BEFORE Farneback; zoom chained frame to frame) and
+`--tiles 4x3` (one pass at 1920: 21 people; tiles: 129 in the same frame).
+Shot C (27 s, steady crowd): SAFE apart from one 0.5 s STALLED blip. Shots
+A/B (8 s / 14 s, 3-5 s calibration, fast pans): ~1.5 s CRITICAL each, read
+as false alarms. Panning sim test: no correction -> false alarms on both
+twins; corrected -> +4.1 s, calm twin silent. No accuracy claimed.
+
 **Real footage** (overhead concourse, 341 frames, 1280x720):
 - Scale: median person 35.9 px / 0.45 m = **79.9 px/m**
 - Frame covers **16.0 x 9.0 m**; one zone = **12.0 m^2**
@@ -154,7 +165,13 @@ crush, earlier than the pressure rise at ~10 min.
 
 ## Known limitations — state these honestly, do not paper over them
 
-- **Not head detection.** Using stock `yolo11n.pt`, COCO class 0 = person,
+- **Not head detection.** Head-model training (`src/head_model/`, Open Images
+  heads) was started and stopped on request after 6 rounds (val mAP50
+  0.58-0.60); not evaluated, not used. Future work.
+- Detector scored on 88 held-out Open Images crowd photos (1780 heads,
+  `docs/results_detectors/`): YOLO11n one pass 130 % of true count, recall
+  78.8 %, precision 60.5 %; 4x3 tiles 274 %, 81.5 %, 29.7 % (part-boxes).
+- Using stock `yolo11n.pt`, COCO class 0 = person,
   whole-body boxes. The block diagram says "YOLO Head Detection" — that is
   the plan, not what runs. Head detection is needed only above ~4 people/m^2.
 - **Perspective correction exists but is tested on synthetic tilt only.**
@@ -209,6 +226,15 @@ python src/separability.py --truth --data-dir data/eval_crush --min-people 2
 # perspective correction and zones in metres
 ... --homography "u,v,X,Y;u,v,X,Y;u,v,X,Y;u,v,X,Y" --grid-x 0,4,8,16 --grid-y 0,4.5,9
 
+# any video, one command (trim / crop / mask / 15 fps / H.264 / summary)
+python src/analyse_video.py data/real/clip.mp4 --camera moving --crowd packed
+
+# own recorded or AI pairs: data/own/pos_01.mp4 + pos_01.json {"event_s": 41}, neg_01.mp4
+python src/evaluate.py --own data/own --tag doorway1
+
+# measured trajectories (Juelich archive layout: id frame x y z, cm)
+python src/eval_trajectories.py run.txt --fps 16 --unit cm --grid 3x3 --calib-s 10
+
 # report
 python docs/report/figs.py baseline80 && python docs/report/build_report.py
 python docs/report/build_report.py --part2 && python docs/report/combine.py   # Stage 1 + Stage 2 in one PDF
@@ -254,6 +280,10 @@ missed-alert rate at 0/20/50% packet loss · fps and core temperature on the
 Pi · detection rate vs manual count per model and resolution
 
 ---
+
+Guides: `docs/HOW_TO_USE_REAL_VIDEO.md` (real / AI / own video, recording
+protocol, what may be claimed), `docs/PAPER_MAPPING.md` (reference -> part
+of the project, honest status, claims to correct).
 
 ## Working notes
 

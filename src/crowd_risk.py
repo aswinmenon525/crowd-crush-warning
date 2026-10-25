@@ -82,15 +82,71 @@ class YoloDetector:
     head class id. See notes at the bottom of this file.
     """
 
-    def __init__(self, weights, conf=0.25, classes=(0,), imgsz=640):
+    def __init__(self, weights, conf=0.25, classes=(0,), imgsz=640, tiles=None,
+                 merge_ios=None):
         from ultralytics import YOLO
         self.model = YOLO(weights)
         self.conf, self.classes, self.imgsz = conf, list(classes), imgsz
+        self.tiles, self.merge_ios = tiles, merge_ios
+
+    def _predict(self, img):
+        r = self.model.predict(img, conf=self.conf, classes=self.classes,
+                               imgsz=self.imgsz, verbose=False)[0]
+        return r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()
+
+    def _tiled(self, frame):
+        """Run on overlapping tiles, each enlarged to imgsz, then merge.
+
+        Small, packed people are a few pixels tall once a whole HD frame is
+        shrunk to the model's input size. On a packed festival crowd
+        (1920x1076) one pass at 1920 found 21 people; 4x3 tiles at 960
+        with conf 0.10 found 129 in the same frame. Still an undercount
+        where only heads show; ~1.2 s per frame on a 4-core CPU.
+        """
+        H, W = frame.shape[:2]
+        nx, ny = self.tiles
+        tw, th = min(W, int(W / nx * 1.2)), min(H, int(H / ny * 1.2))
+        B, S = [], []
+        for i in range(nx):
+            for j in range(ny):
+                x0 = min(int(i * W / nx), W - tw)
+                y0 = min(int(j * H / ny), H - th)
+                b, c = self._predict(frame[y0:y0 + th, x0:x0 + tw])
+                B.append(b + [x0, y0, x0, y0])
+                S.append(c)
+        B, S = np.concatenate(B), np.concatenate(S)
+        self.last_conf = S
+        if len(B) == 0:
+            return B
+        # people cut by a tile edge appear twice: keep the stronger box
+        keep = cv2.dnn.NMSBoxes([[float(x0), float(y0), float(x1 - x0), float(y1 - y0)]
+                                 for x0, y0, x1, y1 in B], S.tolist(), self.conf, 0.5)
+        keep = np.array(keep, dtype=int).ravel()
+        B, S = B[keep], S[keep]
+        if self.merge_ios:
+            # A person cut by a tile edge also comes back as a PART box
+            # inside the whole one; IoU is low, so NMS keeps both. Drop a
+            # box when most of it (intersection / its own area) lies in a
+            # stronger box, as SAHI's merging does.
+            order = np.argsort(-S)
+            B, S = B[order], S[order]
+            area = (B[:, 2] - B[:, 0]) * (B[:, 3] - B[:, 1])
+            drop = np.zeros(len(B), bool)
+            for i in range(len(B)):
+                if drop[i]:
+                    continue
+                ix = (np.clip(np.minimum(B[i, 2], B[i + 1:, 2]) - np.maximum(B[i, 0], B[i + 1:, 0]), 0, None) *
+                      np.clip(np.minimum(B[i, 3], B[i + 1:, 3]) - np.maximum(B[i, 1], B[i + 1:, 1]), 0, None))
+                drop[i + 1:] |= ix / (np.minimum(area[i], area[i + 1:]) + 1e-9) >= self.merge_ios
+            B, S = B[~drop], S[~drop]
+        self.last_conf = S
+        return B
 
     def __call__(self, frame):
-        r = self.model.predict(frame, conf=self.conf, classes=self.classes,
-                               imgsz=self.imgsz, verbose=False)[0]
-        b = r.boxes.xyxy.cpu().numpy()
+        if self.tiles:
+            b = self._tiled(frame)
+        else:
+            b = self._predict(frame)[0]
         if len(b) == 0:
             return np.zeros((0, 2), np.float32), np.zeros((0,), np.float32)
         cx = (b[:, 0] + b[:, 2]) / 2
@@ -443,6 +499,61 @@ class RiskEstimator:
         return out
 
 
+def camera_motion(prev, cur, pts=None, radius=0.0):
+    """Estimate how the CAMERA moved between two frames (pan / tilt / zoom).
+
+    A panning camera makes every pixel move, so optical flow reports the
+    whole crowd as walking even when everyone stands still. This is the
+    usual video-stabilisation method: track corner points (floor marks,
+    edges of buildings) from one frame to the next and fit one similarity
+    transform (shift, rotation, zoom) with RANSAC. Points on or near
+    detected people (radius: a few body widths, to cover the whole body and
+    how far it moves between the frames) are left out. If the crowd fills
+    the view and too little background is left, the fit uses every point,
+    so the camera is measured against the crowd's AVERAGE motion. Velocity
+    variance, and so pressure, does not change when one common velocity is
+    subtracted; mean speed (the slowdown rule) is then relative to the
+    crowd, not the floor. Seen in the sim test: a fit dominated by people
+    walking together takes their walk for camera motion.
+
+    The caller warps the older frame by the returned transform BEFORE the
+    optical flow, so the flow sees only the people's own motion. Measuring
+    flow first and subtracting the camera's afterwards fails: with pan and
+    walking added, the motion is too large for Farneback to follow (in the
+    sim test, speeds of 2.9 m/s for a crowd walking at 1.1).
+
+    Returns (2x3 transform taking prev onto cur, or None; fraction of
+    tracked points that agree with the fit; histogram correlation between
+    the frames; True if the fit used background only). Low values of the
+    agreement or the correlation mean the two frames are probably not the
+    same shot (a cut).
+    """
+    h1 = cv2.calcHist([prev], [0], None, [32], [0, 256])
+    h2 = cv2.calcHist([cur], [0], None, [32], [0, 256])
+    corr = float(cv2.compareHist(h1, h2, cv2.HISTCMP_CORREL))
+    p0 = cv2.goodFeaturesToTrack(prev, 400, 0.01, 5)
+    if p0 is None or len(p0) < 12:
+        return None, 0.0, corr, False
+    p0 = p0.reshape(-1, 2)
+    floor = False
+    if pts is not None and len(pts) and radius > 0:
+        d2 = ((p0[:, None, :] - pts[None, :, :]) ** 2).sum(-1).min(1)
+        bg = d2 > radius ** 2
+        if bg.sum() >= 12:
+            p0, floor = p0[bg], True
+    p1, st, _ = cv2.calcOpticalFlowPyrLK(prev, cur, p0.reshape(-1, 1, 2), None,
+                                         winSize=(21, 21), maxLevel=4)
+    good = st.ravel() == 1
+    if good.sum() < 12:
+        return None, 0.0, corr, floor
+    M, inl = cv2.estimateAffinePartial2D(p0[good], p1.reshape(-1, 2)[good],
+                                         method=cv2.RANSAC,
+                                         ransacReprojThreshold=1.0)
+    if M is None:
+        return None, 0.0, corr, floor
+    return M, float(inl.sum()) / len(p0), corr, floor
+
+
 # ----------------------------------------------------------------------
 # main
 # ----------------------------------------------------------------------
@@ -464,6 +575,14 @@ def _label(img, text, org, scale):
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (30, 30, 30), 1,
                 cv2.LINE_AA)
 
+def _bar(writer, frame, W, H, text):
+    """Write a frame with only a grey status bar (no measurement yet)."""
+    vis = frame.copy()
+    cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR["CALIB"], -1)
+    _label(vis, text, (10, H - 9), 0.55)
+    writer.write(vis)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", required=True)
@@ -475,6 +594,13 @@ def main():
                     help="resolution YOLO sees. People smaller than about "
                          "20 px get missed, so an overhead view of a wide "
                          "frame needs 1280 or 1536, not the 640 default.")
+    ap.add_argument("--tiles", default=None, metavar="NxM",
+                    help="YOLO only: detect on NxM overlapping tiles, each "
+                         "enlarged to --imgsz (for wide shots of packed crowds)")
+    ap.add_argument("--merge-ios", type=float, default=None, metavar="R",
+                    help="with --tiles: also drop a box when this share of it "
+                         "lies inside a stronger box (part-boxes cut by tile "
+                         "edges); e.g. 0.6")
     ap.add_argument("--grid", default="6x4", help="columns x rows")
     ap.add_argument("--grid-x", default=None, metavar="EDGES_M",
                     help="zone edges across the view in metres, e.g. "
@@ -514,6 +640,13 @@ def main():
                          "pedestrian velocities only, which is what crowd "
                          "pressure is defined over. 'pixels' averages the "
                          "whole zone and is contaminated by empty floor.")
+    ap.add_argument("--camera-motion", choices=["none", "compensate"],
+                    default="none",
+                    help="'compensate' for a moving (panning / handheld) camera: "
+                         "the camera's own motion is estimated each frame and "
+                         "subtracted, so people are measured against the "
+                         "ground, and scene cuts restart the measurement. "
+                         "Zones stay fixed to the IMAGE, not the floor")
     ap.add_argument("--min-samples", type=int, default=3,
                     help="a zone needs at least this many people before its "
                          "speed variance means anything")
@@ -606,7 +739,9 @@ def main():
     print(f"[geom] {grid.describe()}")
 
     detect = detect_blob if args.detector == "blob" else \
-        YoloDetector(args.weights, args.conf, args.classes, args.imgsz)
+        YoloDetector(args.weights, args.conf, args.classes, args.imgsz,
+                     tuple(int(v) for v in args.tiles.lower().split("x"))
+                     if args.tiles else None, args.merge_ios)
 
     client = None
     if args.mqtt:
@@ -672,6 +807,12 @@ def main():
     signal.signal(signal.SIGINT, _sigint)
 
     misses = 0
+    n_cuts = n_crowd_ref = 0
+    zoom = 1.0      # camera zoom relative to the first frame (moving camera)
+    if args.camera_motion == "compensate" and (Hg is not None or xe is not None
+                                               or ye is not None):
+        print("[camera] zones in metres assume a fixed camera: zoom is not "
+              "tracked with --homography / --grid-x / --grid-y")
     while not stop["now"]:
         if args.max_frames and f >= args.max_frames:
             print(f"[stop] reached --max-frames {args.max_frames}")
@@ -699,22 +840,64 @@ def main():
         # a file's clock is its frame number; a live stream drops frames
         # under load, so there the real arrival time is the only honest one
         t_now = time.monotonic() if is_stream else f / fps
-        hist.append((t_now, gray))
+        moving = args.camera_motion == "compensate"
+        # with a moving camera, detect first: the camera fit must leave out
+        # where people were in the OLDER frame, which is kept with it
+        if moving:
+            pts, widths = detect(frame)
+        hist.append((t_now, gray, pts * args.flow_scale if moving else None,
+                     zoom))
         while len(hist) > 2 and t_now - hist[1][0] >= args.flow_dt:
             hist.popleft()
         if len(hist) < 2:
+            if moving and writer is not None:   # keep the video complete
+                _bar(writer, frame, W, H, f"t={f / fps:5.1f}s  waiting for motion")
             f += 1
             continue
-        t_old, old_gray = hist[0]
+        t_old, old_gray, old_pts, old_zoom = hist[0]
         dt = t_now - t_old
+
+        if not moving:
+            pts, widths = detect(frame)
+        else:
+            # 3 body widths around where people were in the older frame:
+            # on a panning copy of a sim clip, 1-2 widths let corners on
+            # people into the fit (8 px error), 3 gave 0.01 px mean error
+            r = 3 * (np.median(widths) if len(widths) else 20.0) * args.flow_scale
+            M, inl, corr, floor = camera_motion(old_gray, gray, old_pts, r)
+            if M is None or inl < 0.2 or corr < 0.5:
+                # a cut: the two frames show different scenes, so the flow
+                # between them means nothing. Start again from this frame.
+                n_cuts += 1
+                hist.clear()
+                hist.append((t_now, gray, pts * args.flow_scale, zoom))
+                if writer is not None:
+                    _bar(writer, frame, W, H,
+                         f"t={f / fps:5.1f}s  scene cut - restarting measurement")
+                f += 1
+                continue
+            n_crowd_ref += not floor
+            pan = M[0, 2] / (args.flow_scale * dt)   # px/s, x
+            # Zoom since the start of the run. Zooming out makes people
+            # smaller, so the same zone holds more of them: without this
+            # the scale would read a zoom as a rise in density. Stored
+            # with the frame, so the next pair continues from it.
+            zoom = old_zoom * float(np.sqrt(abs(np.linalg.det(M[:, :2]))))
+            hist[-1] = hist[-1][:3] + (zoom,)
+            # undo the camera's move, so the flow sees only the people's
+            old_gray = cv2.warpAffine(old_gray, M, old_gray.shape[::-1],
+                                      borderMode=cv2.BORDER_REPLICATE)
 
         flow = cv2.calcOpticalFlowFarneback(
             old_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
-
-        pts, widths = detect(frame)
         if args.auto_scale and len(widths):
-            width_samples.extend(widths.tolist())
-        rho, mean, var, P_raw, counts = zone_stats(grid, pts, flow, dt,
+            # widths at the first frame's zoom, so the scale stays valid
+            width_samples.extend((widths / zoom).tolist())
+        g_now = grid
+        if moving and zoom != 1.0 and grid.uniform_px:
+            # same pixel zones, metres per pixel follow the zoom
+            g_now = ZoneGrid(W, H, gx, gy, grid.px_per_m * zoom)
+        rho, mean, var, P_raw, counts = zone_stats(g_now, pts, flow, dt,
                                                    args.flow_scale, args.flow_at,
                                                    args.min_samples)
         P = risk.update(t_now, rho, var, mean, counts)
@@ -813,9 +996,40 @@ def main():
                 _label(vis, f"n={int(counts[k])} v={spd:.2f}", (x0 + 4, y0 + 16), 0.4)
             for (x, y) in pts:
                 cv2.circle(vis, (int(x), int(y)), 2, (0, 0, 0), -1)
+            # which way each zone is moving, as in count / speed / direction
+            # monitoring (Kaka Khel et al., IEEE Access 2023): the mean
+            # image-plane velocity of the people in the zone, arrow length
+            # = distance covered in 1 s, capped at half a zone. Display
+            # only; nothing here feeds the risk states.
+            if len(pts):
+                fh, fw = flow.shape[:2]
+                fxi = np.clip((pts[:, 0] * args.flow_scale).astype(int), 0, fw - 1)
+                fyi = np.clip((pts[:, 1] * args.flow_scale).astype(int), 0, fh - 1)
+                vpx = flow[fyi, fxi] / (args.flow_scale * dt)        # px/s
+                zi = g_now.index(pts)
+                for k in range(grid.n):
+                    sel = zi == k
+                    if sel.sum() < args.min_samples:
+                        continue
+                    poly = grid.polygon(k)
+                    c = poly.mean(0)
+                    d = vpx[sel].mean(0)
+                    lim = 0.5 * min(np.ptp(poly[:, 0]), np.ptp(poly[:, 1]))
+                    n_d = np.linalg.norm(d)
+                    if n_d < 1e-3:
+                        continue
+                    d = d * min(1.0, lim / n_d)
+                    cv2.arrowedLine(vis, (int(c[0]), int(c[1])),
+                                    (int(c[0] + d[0]), int(c[1] + d[1])),
+                                    (255, 255, 255), 3, tipLength=0.3)
+                    cv2.arrowedLine(vis, (int(c[0]), int(c[1])),
+                                    (int(c[0] + d[0]), int(c[1] + d[1])),
+                                    (0, 0, 0), 1, tipLength=0.3)
             worst = max(states, key=RISK_ORDER.index)
             cv2.rectangle(vis, (0, H - 30), (W, H), STATE_BGR[worst], -1)
-            _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}",
+            _label(vis, f"t={t_s:5.1f}s  detected={len(pts)}  overall: {worst}"
+                   + (f"  camera: pan {pan:+.0f} px/s, zoom x{zoom:.2f} (removed)"
+                      if moving else ""),
                    (10, H - 9), 0.55)
             writer.write(vis)
 
@@ -830,6 +1044,9 @@ def main():
     if aws:
         aws.close()
 
+    if args.camera_motion == "compensate":
+        print(f"[camera] {n_cuts} frame(s) skipped as scene cuts; camera measured "
+              f"against the crowd (no floor visible) in {n_crowd_ref} frame(s)")
     print(f"processed {f} frames in {time.time()-t0:.1f}s "
           f"({f/max(time.time()-t0,1e-6):.1f} fps)")
     if first_warn is not None:

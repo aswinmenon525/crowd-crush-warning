@@ -36,6 +36,13 @@ If you tune on the test seeds, the number you report measures how well you
 fitted those seeds, not how well the method works. That is the single most
 common way a student project ends up claiming an accuracy it does not have.
 
+Your own clips (a recorded doorway experiment, an AI demo pair)
+    --own DIR scores real videos instead of generating them. Put in DIR:
+        pos_01.mp4 + pos_01.json   {"event_s": 23.5}   danger starts here
+        neg_01.mp4                 same place, nothing happens
+    Matching numbers make twins. Each clip is resampled to 15 fps first;
+    the first --calib-frames (default 150 = 10 s) must be calm.
+
 Examples
     python src/evaluate.py --split dev --clips 20
     python src/evaluate.py --split dev --clips 20 \\
@@ -75,6 +82,10 @@ SIMS = {
                   pipeline="--detector blob --grid 6x4 --calib-frames 250 "
                            "--px-per-m 60"),
 }
+
+# real footage: person detector, scale from body width
+OWN_PIPELINE = ("--detector yolo --weights yolo11n.pt --imgsz 1280 --conf 0.15 "
+                "--grid 4x3 --calib-frames 150 --auto-scale 0.45")
 
 SPLIT_SEED0 = {"dev": 0, "test": 1000}
 LEVELS = {"any": {"WARNING", "STALLED", "CRITICAL"},
@@ -119,6 +130,34 @@ def make_clip(clip_dir, name, seed, event_frame, duration,
     subprocess.run(cmd, check=True, capture_output=True)
     with open(meta) as fj:
         return mp4, json.load(fj)
+
+
+def own_plan(clip_dir, prep_dir):
+    """(name, prepared mp4, truth) for every pos_* / neg_* clip in clip_dir."""
+    from analyse_video import prepare
+    os.makedirs(prep_dir, exist_ok=True)
+    plan = []
+    for fn in sorted(os.listdir(clip_dir)):
+        name, ext = os.path.splitext(fn)
+        if ext.lower() not in (".mp4", ".mov", ".avi", ".mkv") or \
+                not name.startswith(("pos_", "neg_")):
+            continue
+        is_pos = name.startswith("pos_")
+        ev = None
+        if is_pos:
+            meta = os.path.join(clip_dir, name + ".json")
+            if not os.path.exists(meta):
+                raise SystemExit(f"{fn}: needs {name}.json with "
+                                 '{"event_s": <seconds>}')
+            with open(meta) as fj:
+                ev = int(round(float(json.load(fj)["event_s"]) * FPS))
+        out = os.path.join(prep_dir, name + ".mp4")
+        if not os.path.exists(out):
+            prepare(os.path.join(clip_dir, fn), out)
+        plan.append((name, out, {"event": is_pos, "event_frame": ev}))
+    if not plan:
+        raise SystemExit(f"no pos_*/neg_* videos in {clip_dir}")
+    return plan
 
 
 # ----------------------------------------------------------------------
@@ -253,10 +292,17 @@ def main():
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     ap.add_argument("--data-dir", default=None)
     ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--own", default=None, metavar="DIR",
+                    help="score your own pos_*/neg_* videos in DIR (see top)")
     ap.add_argument("--tag", default=None,
                     help="name for this run's results; defaults to a timestamp")
     args = ap.parse_args()
     sim = SIMS[args.sim]
+    if args.own:
+        args.split, args.sim = "own", "own"
+        args.pipeline = args.pipeline or OWN_PIPELINE
+        args.out_dir = args.out_dir or "outputs/eval_own"
+        args.jobs = min(args.jobs, 2)     # YOLO already uses every core
     args.pipeline = args.pipeline or sim["pipeline"]
     args.data_dir = args.data_dir or sim["data_dir"]
     args.out_dir = args.out_dir or sim["out_dir"]
@@ -264,8 +310,9 @@ def main():
     pipeline_args = shlex.split(args.pipeline)
     if "--event-frame" in pipeline_args or "--source" in pipeline_args:
         raise SystemExit("--pipeline must not set --source or --event-frame")
-    if "--calib-frames" in pipeline_args:
-        calib = int(pipeline_args[pipeline_args.index("--calib-frames") + 1])
+    calib = int(pipeline_args[pipeline_args.index("--calib-frames") + 1]) \
+        if "--calib-frames" in pipeline_args else 120
+    if not args.own:
         if calib >= args.event_window[0] * FPS:
             raise SystemExit(f"calibration ({calib} frames) would overlap the "
                              f"event window starting at {args.event_window[0]} s")
@@ -273,17 +320,29 @@ def main():
     tag = args.tag or time.strftime("%Y%m%d_%H%M%S")
     clip_dir = os.path.join(args.data_dir, args.split)
     run_dir = os.path.join(args.out_dir, f"{args.split}_{tag}")
-    os.makedirs(clip_dir, exist_ok=True)
+    if not args.own:
+        os.makedirs(clip_dir, exist_ok=True)
     os.makedirs(run_dir, exist_ok=True)
 
-    plan = clip_plan(args.split, args.clips, *args.event_window,
-                     offset=args.seed_offset)
+    if args.own:
+        plan = own_plan(args.own, os.path.join(run_dir, "prepared"))
+        for name, _, truth in plan:
+            if truth["event_frame"] is not None and truth["event_frame"] <= calib:
+                raise SystemExit(f"{name}: the event ({truth['event_frame'] / FPS:.1f} s)"
+                                 f" falls inside the {calib / FPS:.0f} s learning time;"
+                                 " lower --calib-frames in --pipeline")
+    else:
+        plan = clip_plan(args.split, args.clips, *args.event_window,
+                         offset=args.seed_offset)
     t0 = time.time()
 
     def work(item):
-        name, seed, ev = item
-        mp4, truth = make_clip(clip_dir, name, seed, ev, args.duration,
-                               sim["script"])
+        if args.own:
+            name, mp4, truth = item
+        else:
+            name, seed, ev = item
+            mp4, truth = make_clip(clip_dir, name, seed, ev, args.duration,
+                                   sim["script"])
         log = os.path.join(run_dir, name + ".csv")
         run_pipeline(mp4, log, pipeline_args)
         return name, truth, frame_states(log)

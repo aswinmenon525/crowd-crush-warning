@@ -1,0 +1,80 @@
+[
+ {
+  "input": "SIMULATOR (Python): gate closes at 29.3 s",
+  "seconds": 59.9,
+  "people_per_frame": 95.5,
+  "max_zone_density": 4.0,
+  "speed_median": 1.08,
+  "speed_min": 0.38,
+  "var_median": 0.032,
+  "pct_SAFE": 34.2,
+  "pct_WARNING": 0.9,
+  "pct_STALLED": 0.0,
+  "pct_CRITICAL": 64.9
+ },
+ {
+  "input": "SIMULATOR: calm twin, gate never closes",
+  "seconds": 59.9,
+  "people_per_frame": 78.5,
+  "max_zone_density": 1.67,
+  "speed_median": 1.22,
+  "speed_min": 1.15,
+  "var_median": 0.011,
+  "pct_SAFE": 97.2,
+  "pct_WARNING": 2.8,
+  "pct_STALLED": 0.0,
+  "pct_CRITICAL": 0.0
+ },
+ {
+  "input": "REAL PEOPLE (Juelich): exit narrowed to 0.7 m",
+  "seconds": 99.9,
+  "people_per_frame": 31.1,
+  "max_zone_density": 4.17,
+  "speed_median": 0.36,
+  "speed_min": 0.22,
+  "var_median": 0.036,
+  "pct_SAFE": 7.4,
+  "pct_WARNING": 0.0,
+  "pct_STALLED": 2.2,
+  "pct_CRITICAL": 90.4
+ },
+ {
+  "input": "REAL PEOPLE (Juelich): wide exit, free flow",
+  "seconds": 89.9,
+  "people_per_frame": 20.1,
+  "max_zone_density": 2.78,
+  "speed_median": 0.98,
+  "speed_min": 0.78,
+  "var_median": 0.029,
+  "pct_SAFE": 100.0,
+  "pct_WARNING": 0.0,
+  "pct_STALLED": 0.0,
+  "pct_CRITICAL": 0.0
+ },
+ {
+  "input": "REAL VIDEO (Pooram) shot B, person detector",
+  "seconds": 12.1,
+  "people_per_frame": 137.4,
+  "max_zone_density": 4.16,
+  "speed_median": 0.54,
+  "speed_min": 0.24,
+  "var_median": 0.14,
+  "pct_SAFE": 50.0,
+  "pct_WARNING": 0.0,
+  "pct_STALLED": 22.8,
+  "pct_CRITICAL": 27.2
+ },
+ {
+  "input": "REAL VIDEO (Pooram) shot C, person detector",
+  "seconds": 24.2,
+  "people_per_frame": 97.0,
+  "max_zone_density": 6.58,
+  "speed_median": 0.73,
+  "speed_min": 0.27,
+  "var_median": 0.09,
+  "pct_SAFE": 97.1,
+  "pct_WARNING": 0.0,
+  "pct_STALLED": 2.9,
+  "pct_CRITICAL": 0.0
+ }
+]
