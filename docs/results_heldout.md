@@ -14,7 +14,7 @@ python src/evaluate.py --split test --clips 40 --tag heldout
   (0–39) is among them.
 - Simulator: `make_test_video.py`, the same one used for development.
 - Scoring: an alarm counts when it comes within 10 s of the gate closing,
-  or when there is none on a calm clip. Full definition in `docs/ROADMAP.md`.
+  or when there is none on a calm clip. Full definition at the top of `src/evaluate.py`.
 
 | Metric | Held-out (seeds 1000–1039) | Dev (seeds 0–39), for comparison |
 |---|---|---|
@@ -45,7 +45,7 @@ completely.
 - **It means:** on synthetic bottleneck scenes the system never saw, it
   raised a timely alarm, or correctly stayed quiet, on 77 of 80 clips.
 - **It does not mean:** 96 % on real crowds. The scenes are synthetic, and
-  in this simulator people never push (see the social-force results in
-  `docs/Improvement_Report_v2.pdf`, section 14).
+  in this simulator people never push (the physics simulator,
+  `src/make_crush_video.py`, adds pushing).
 
 Raw per-clip results: `outputs/eval/test_heldout/` (gitignored).

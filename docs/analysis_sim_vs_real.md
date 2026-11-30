@@ -2,7 +2,7 @@
 
 The same per-zone measurements, from the same code, on three kinds of
 input. Figure: `figs/signals_sim_vs_real.png` (made by
-`docs/report/fig_sim_vs_real.py`; numbers in `figs/signals_sim_vs_real_values.json`).
+`scripts/fig_sim_vs_real.py`; numbers in `figs/signals_sim_vs_real_values.json`).
 
 ![signals](figs/signals_sim_vs_real.png)
 
