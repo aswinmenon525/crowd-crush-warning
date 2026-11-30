@@ -24,8 +24,6 @@ Choosing the options
     --crowd normal    people clearly visible (default)
     --crowd packed    shoulder to shoulder, mostly heads: tiled detection,
                       lower confidence. ~1 s per frame on a laptop CPU
-    --detector head   head model, if you train one (src/head_model/; not
-                      finished, future work); scale from 0.18 m head width
     --detector blob   only for the simulator's circle videos
 
 A broadcast with camera cuts: analyse each shot separately with
@@ -51,10 +49,8 @@ FPS = 15
 DETECT = {
     ("yolo", "normal"): ["--imgsz", "1280", "--conf", "0.15"],
     ("yolo", "packed"): ["--tiles", "4x3", "--imgsz", "960", "--conf", "0.10"],
-    ("head", "normal"): ["--imgsz", "1280", "--conf", "0.25"],
-    ("head", "packed"): ["--tiles", "4x3", "--imgsz", "960", "--conf", "0.25"],
 }
-BODY_WIDTH_M = {"yolo": 0.45, "head": 0.18}     # shoulders; adult head incl. hair
+BODY_WIDTH_M = 0.45      # average adult shoulder width, for the scale
 ALARMS = ("WARNING", "STALLED", "CRITICAL")
 
 
@@ -109,16 +105,12 @@ def pipeline_args(a, calib_frames, event_frame):
     if a.detector == "blob":
         args += ["--detector", "blob"]
     else:
-        w = a.weights or ("models/yolo11n_head.pt" if a.detector == "head" else "yolo11n.pt")
-        if a.detector == "head" and not os.path.exists(w):
-            raise SystemExit(f"head model {w} not found: download it from the "
-                             "project's GitHub Release, or train it with "
-                             "src/head_model/train_head.py (future work)")
+        w = a.weights or "yolo11n.pt"
         args += ["--detector", "yolo", "--weights", w] + DETECT[(a.detector, a.crowd)]
     if a.px_per_m:
         args += ["--px-per-m", str(a.px_per_m)]
     elif a.detector != "blob":
-        args += ["--auto-scale", str(BODY_WIDTH_M[a.detector])]
+        args += ["--auto-scale", str(BODY_WIDTH_M)]
     else:
         args += ["--auto-scale", "0.45"]
     if a.camera == "moving":
@@ -181,11 +173,10 @@ def main():
     ap.add_argument("video")
     ap.add_argument("--camera", choices=["steady", "moving"], default="steady")
     ap.add_argument("--crowd", choices=["normal", "packed"], default="normal")
-    ap.add_argument("--detector", choices=["yolo", "head", "blob"], default="yolo",
-                    help="yolo: YOLO11n person boxes; head: head model; "
-                         "blob: simulator circles")
+    ap.add_argument("--detector", choices=["yolo", "blob"], default="yolo",
+                    help="yolo: YOLO11n person boxes; blob: simulator circles")
     ap.add_argument("--weights", default=None,
-                    help="default yolo11n.pt, or models/yolo11n_head.pt for --detector head")
+                    help="YOLO weights file (default yolo11n.pt)")
     ap.add_argument("--start", type=float, default=0.0, help="seconds")
     ap.add_argument("--end", type=float, default=None, help="seconds")
     ap.add_argument("--crop", type=parse_box, default=None, metavar="x0,y0,x1,y1",

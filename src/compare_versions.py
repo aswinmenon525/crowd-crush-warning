@@ -73,7 +73,7 @@ def run(script, source, args, out_dir, name):
     cmd = [sys.executable, script, "--source", source, "--csv", csv_path,
            "--annotate", vid] + args
     print(f"[{name}] running ...", flush=True)
-    env = dict(os.environ, PYTHONPATH=HERE)       # old code finds aws_iot
+    env = dict(os.environ, PYTHONPATH=HERE)
     p = subprocess.run(cmd, capture_output=True, text=True, env=env)
     with open(os.path.join(out_dir, f"{name}.log"), "w") as fh:
         fh.write(" ".join(cmd) + "\n\n" + p.stdout + p.stderr)
